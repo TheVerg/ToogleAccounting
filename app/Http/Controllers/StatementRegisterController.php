@@ -58,6 +58,8 @@ class StatementRegisterController extends ReportController
                 'to' => $filters['to'] ?? '',
             ],
             'canApprove' => $request->user()->can('companies.manage'),
+            'viewCurrencies' => $this->reports->lineCurrencies($companyIds),
+            'currencyViewTypes' => StatementSnapshotService::CURRENCY_VIEW_TYPES,
         ]);
     }
 
@@ -66,6 +68,7 @@ class StatementRegisterController extends ReportController
         $data = $request->validate([
             'type' => ['required', Rule::in(array_keys(FinancialStatement::TYPES))],
             'scope' => ['required', Rule::in(['current', 'consolidated'])],
+            'currency' => ['nullable', 'string', 'size:3'],
             'from' => ['nullable', 'date'],
             'to' => ['required', 'date', 'after_or_equal:from'],
         ]);
@@ -74,7 +77,21 @@ class StatementRegisterController extends ReportController
         [$ids, $label] = $this->scope($request);
         $company = $request->user()->currentCompany;
 
-        $snapshot = $snapshots->build($data['type'], $ids, $data['from'] ?? null, $data['to'], $company);
+        // Blank = the official statement in the base currency. A currency =
+        // that currency's own books, unconverted; the label carries it so an
+        // official and a currency-view statement can both be approved.
+        $currency = strtoupper((string) ($data['currency'] ?? '')) ?: null;
+        if ($currency) {
+            if (! in_array($data['type'], StatementSnapshotService::CURRENCY_VIEW_TYPES, true)) {
+                return back()->withErrors(['currency' => 'Only the trial balance, profit & loss and balance sheet can be shown in one currency.']);
+            }
+            if (! in_array($currency, $this->reports->lineCurrencies($ids), true)) {
+                return back()->withErrors(['currency' => "There are no {$currency} transactions in this scope."]);
+            }
+            $label .= ' — '.$currency.' transactions only';
+        }
+
+        $snapshot = $snapshots->build($data['type'], $ids, $data['from'] ?? null, $data['to'], $company, $currency);
 
         $statement = FinancialStatement::create([
             'company_id' => $company->id,

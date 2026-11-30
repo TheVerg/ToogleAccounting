@@ -6,6 +6,7 @@ use App\Models\Account;
 use App\Models\FinancialStatement;
 use App\Services\ReportService;
 use App\Services\AnalysisService;
+use App\Services\StatementSnapshotService;
 use Illuminate\Http\Request;
 use Inertia\Inertia;
 use Inertia\Response;
@@ -136,6 +137,9 @@ class ReportController extends Controller
                 ? FinancialStatement::with(['company:id,name,parent_id', 'company.parent:id,name', 'generator:id,name', 'approver:id,name'])->find($selected->id)
                 : null,
             'canApprove' => $request->user()->can('companies.manage'),
+            'viewCurrencies' => in_array($type, StatementSnapshotService::CURRENCY_VIEW_TYPES, true)
+                ? $this->reports->lineCurrencies($companyIds)
+                : [],
         ]);
     }
 

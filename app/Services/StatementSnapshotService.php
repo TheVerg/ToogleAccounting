@@ -14,13 +14,22 @@ class StatementSnapshotService
 {
     public function __construct(protected ReportService $reports) {}
 
-    /** @return array{columns: string[], lines: array} */
-    public function build(string $type, array $companyIds, ?string $from, string $to, Company $company): array
+    /** Statement types that can be generated as one currency's own books. */
+    public const CURRENCY_VIEW_TYPES = ['trial-balance', 'profit-loss', 'balance-sheet'];
+
+    /**
+     * With $currency, the statement shows only that currency's transactions
+     * at their own amounts (see ReportService::accountMovements); without
+     * it, the official base-currency statement.
+     *
+     * @return array{columns: string[], lines: array}
+     */
+    public function build(string $type, array $companyIds, ?string $from, string $to, Company $company, ?string $currency = null): array
     {
         return match ($type) {
-            'trial-balance' => $this->trialBalance($companyIds, $from, $to),
-            'profit-loss' => $this->profitLoss($companyIds, $from, $to, $company),
-            'balance-sheet' => $this->balanceSheet($companyIds, $to, $company),
+            'trial-balance' => $this->trialBalance($companyIds, $from, $to, $currency),
+            'profit-loss' => $this->profitLoss($companyIds, $from, $to, $company, $currency),
+            'balance-sheet' => $this->balanceSheet($companyIds, $to, $company, $currency),
             'cash-flow' => $this->cashFlow($companyIds, $from, $to),
             'tax-summary' => $this->taxSummary($companyIds, $from, $to),
             'ratios' => $this->ratios($companyIds, $from, $to, $company),
@@ -76,9 +85,9 @@ class StatementSnapshotService
         return $lines;
     }
 
-    protected function trialBalance(array $ids, ?string $from, string $to): array
+    protected function trialBalance(array $ids, ?string $from, string $to, ?string $currency = null): array
     {
-        $r = $this->reports->trialBalance($ids, $from, $to);
+        $r = $this->reports->trialBalance($ids, $from, $to, $currency);
         $lines = collect($r['rows'])
             ->map(fn ($x) => $this->line($x['code'], $x['name'], [$x['debit'], $x['credit']], 0, 'account'))
             ->all();
@@ -90,9 +99,9 @@ class StatementSnapshotService
         return ['columns' => ['Debit', 'Credit'], 'lines' => $lines];
     }
 
-    protected function profitLoss(array $ids, ?string $from, string $to, Company $company): array
+    protected function profitLoss(array $ids, ?string $from, string $to, Company $company, ?string $currency = null): array
     {
-        $r = $this->reports->profitLoss($ids, $from, $to, $company);
+        $r = $this->reports->profitLoss($ids, $from, $to, $company, $currency);
         $lines = $r['groups']
             ? $this->flattenGroups($r['groups'])
             : [
@@ -109,9 +118,9 @@ class StatementSnapshotService
         return ['columns' => ['Amount'], 'lines' => $lines];
     }
 
-    protected function balanceSheet(array $ids, string $to, Company $company): array
+    protected function balanceSheet(array $ids, string $to, Company $company, ?string $currency = null): array
     {
-        $r = $this->reports->balanceSheet($ids, $to, $company);
+        $r = $this->reports->balanceSheet($ids, $to, $company, $currency);
         if ($r['groups']) {
             $lines = $this->flattenGroups($r['groups']);
         } else {

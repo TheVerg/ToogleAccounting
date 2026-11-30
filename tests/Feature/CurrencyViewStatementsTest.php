@@ -1,0 +1,222 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Account;
+use App\Models\Company;
+use App\Models\Contact;
+use App\Models\ExchangeRate;
+use App\Models\FinancialStatement;
+use App\Models\Invoice;
+use App\Models\User;
+use App\Services\AccountingService;
+use App\Services\ChartOfAccountsService;
+use App\Services\FxRevaluationService;
+use App\Services\ReportService;
+use Database\Seeders\RolesAndPermissionsSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Carbon;
+use Tests\TestCase;
+
+/**
+ * Currency views: the trial balance, P&L and balance sheet shown as one
+ * currency's own books, at transaction amounts and unconverted. The
+ * official base-currency statements are unchanged.
+ */
+class CurrencyViewStatementsTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected Company $company;
+
+    protected User $user;
+
+    protected Account $usdBank;
+
+    protected Account $zwgBank;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+
+        $this->seed(RolesAndPermissionsSeeder::class);
+        $chart = app(ChartOfAccountsService::class);
+
+        $this->company = Company::create(['name' => 'Zim Co', 'code' => 'Z', 'type' => 'holding', 'currency' => 'USD']);
+        $chart->seedDefaultChart($this->company);
+
+        $this->usdBank = $chart->findBySubtype($this->company, 'bank');
+        $this->zwgBank = Account::create([
+            'company_id' => $this->company->id, 'code' => '1011', 'name' => 'CBZ ZWG Account',
+            'type' => 'asset', 'subtype' => 'bank', 'currency' => 'ZWG', 'is_active' => true,
+            'statement_group' => 'Current Assets', 'statement_line' => 'Cash and cash equivalents',
+        ]);
+
+        $this->user = User::factory()->create(['current_company_id' => $this->company->id]);
+        setPermissionsTeamId($this->company->id);
+        $this->user->assignRole('holding-admin');
+        $this->user->companies()->attach($this->company->id);
+    }
+
+    protected function rate(string $date, float $rate): void
+    {
+        ExchangeRate::create(['date' => $date, 'base_currency' => 'USD', 'quote_currency' => 'ZWG', 'rate' => $rate]);
+    }
+
+    protected function issueZwgInvoice(float $amount, string $date): Invoice
+    {
+        $client = Contact::firstOrCreate(['company_id' => $this->company->id, 'name' => 'Client'], ['type' => 'customer']);
+        $invoice = Invoice::create([
+            'company_id' => $this->company->id, 'contact_id' => $client->id,
+            'invoice_no' => 'INV-'.uniqid(), 'issue_date' => $date, 'status' => 'draft',
+            'subtotal' => $amount, 'tax_amount' => 0, 'total' => $amount, 'currency' => 'ZWG',
+        ]);
+        $invoice->items()->create([
+            'account_id' => app(ChartOfAccountsService::class)->find($this->company, '4000')->id,
+            'description' => 'Work', 'quantity' => 1, 'unit_price' => $amount, 'amount' => $amount,
+        ]);
+
+        return app(AccountingService::class)->issueInvoice($invoice->fresh(['items', 'contact', 'company']), $this->user->id);
+    }
+
+    protected function rows(array $tb): \Illuminate\Support\Collection
+    {
+        return collect($tb['rows'])->keyBy(fn ($r) => $r['code'] ?: $r['name']);
+    }
+
+    public function test_a_currency_view_shows_transaction_amounts_and_no_fx_while_official_is_unchanged(): void
+    {
+        $this->rate('2026-01-01', 27);
+        $invoice = $this->issueZwgInvoice(27000, '2026-01-05');
+        $this->rate('2026-02-01', 30); // settled at a weaker rate: realised loss of $100
+        app(AccountingService::class)->recordInvoicePayment($invoice->fresh('company'), [
+            'date' => '2026-02-05', 'amount' => 27000, 'deposit_account_id' => $this->zwgBank->id,
+        ], $this->user->id);
+
+        $reports = app(ReportService::class);
+        $ids = [$this->company->id];
+
+        // Official: base currency, includes the realised FX loss.
+        $official = $reports->profitLoss($ids, '2026-01-01', '2026-12-31');
+        $this->assertSame(1000.0, $official['total_income']);
+        $this->assertSame(100.0, $official['total_expenses']);
+        $this->assertNull($official['currency']);
+
+        // ZWG's own books: ZWG 27,000 earned, no FX (it only exists after conversion).
+        $zwg = $reports->profitLoss($ids, '2026-01-01', '2026-12-31', null, 'ZWG');
+        $this->assertSame('ZWG', $zwg['currency']);
+        $this->assertSame(27000.0, $zwg['total_income']);
+        $this->assertSame(0.0, $zwg['total_expenses']);
+
+        $tb = $reports->trialBalance($ids, null, '2026-12-31', 'ZWG');
+        $this->assertSame($tb['total_debit'], $tb['total_credit']);
+        $this->assertSame(0.0, $tb['conversions']);
+        $this->assertSame(27000.0, $this->rows($tb)['1011']['debit']);
+
+        $bs = $reports->balanceSheet($ids, '2026-12-31', null, 'ZWG');
+        $this->assertTrue($bs['balanced']);
+        $this->assertSame(27000.0, $bs['total_assets']);
+    }
+
+    public function test_a_cross_currency_transfer_balances_each_currency_through_conversions(): void
+    {
+        $acc = app(AccountingService::class);
+        $this->rate('2026-01-01', 25);
+        $acc->recordEquityTransaction($this->company, [
+            'type' => 'contribution', 'date' => '2026-01-02', 'owner_name' => 'Owner',
+            'amount' => 1000, 'money_account_id' => $this->usdBank->id,
+        ], $this->user->id);
+        $acc->recordPayment($this->company, [
+            'kind' => 'transfer', 'date' => '2026-01-10', 'amount' => 100,
+            'from_account_id' => $this->usdBank->id, 'to_account_id' => $this->zwgBank->id, 'to_amount' => 2400,
+        ], $this->user->id);
+
+        $reports = app(ReportService::class);
+        $ids = [$this->company->id];
+
+        $usd = $reports->trialBalance($ids, null, '2026-12-31', 'USD');
+        $this->assertSame($usd['total_debit'], $usd['total_credit']);
+        $this->assertSame(-100.0, $usd['conversions']); // $100 left USD
+        $this->assertSame(100.0, $this->rows($usd)[ReportService::CONVERSIONS_LABEL]['debit']);
+
+        $zwg = $reports->trialBalance($ids, null, '2026-12-31', 'ZWG');
+        $this->assertSame($zwg['total_debit'], $zwg['total_credit']);
+        $this->assertSame(2400.0, $zwg['conversions']); // ZWG 2,400 arrived
+        $this->assertSame(2400.0, $this->rows($zwg)[ReportService::CONVERSIONS_LABEL]['credit']);
+        $this->assertSame(2400.0, $this->rows($zwg)['1011']['debit']);
+
+        foreach (['USD', 'ZWG'] as $currency) {
+            $this->assertTrue($reports->balanceSheet($ids, '2026-12-31', null, $currency)['balanced'], "{$currency} sheet");
+        }
+
+        // The official statement still balances in base and keeps its FX loss.
+        $official = $reports->trialBalance($ids, null, '2026-12-31');
+        $this->assertSame($official['total_debit'], $official['total_credit']);
+        $this->assertSame(0.0, $official['conversions']);
+    }
+
+    public function test_month_end_revaluation_does_not_move_a_currency_view(): void
+    {
+        $acc = app(AccountingService::class);
+        $this->rate('2026-01-01', 25);
+        $acc->recordEquityTransaction($this->company, [
+            'type' => 'contribution', 'date' => '2026-01-02', 'owner_name' => 'Owner',
+            'amount' => 25000, 'money_account_id' => $this->zwgBank->id,
+        ], $this->user->id);
+
+        $this->rate('2026-01-31', 30);
+        app(FxRevaluationService::class)->revalueAtClose($this->company, Carbon::parse('2026-01-31'), $this->user->id);
+
+        $reports = app(ReportService::class);
+        $zwg = $reports->balanceSheet([$this->company->id], '2026-01-31', null, 'ZWG');
+        $this->assertSame(25000.0, $zwg['total_assets']);
+        $this->assertTrue($zwg['balanced']);
+    }
+
+    public function test_official_and_currency_view_statements_are_registered_and_approved_side_by_side(): void
+    {
+        $this->rate('2026-01-01', 25);
+        app(AccountingService::class)->recordEquityTransaction($this->company, [
+            'type' => 'contribution', 'date' => '2026-01-02', 'owner_name' => 'Owner',
+            'amount' => 25000, 'money_account_id' => $this->zwgBank->id,
+        ], $this->user->id);
+
+        foreach (['', 'ZWG'] as $currency) {
+            $this->actingAs($this->user)->post('/statements/register', [
+                'type' => 'balance-sheet', 'scope' => 'current', 'currency' => $currency, 'to' => '2026-06-30',
+            ])->assertSessionHasNoErrors();
+        }
+        [$official, $zwg] = FinancialStatement::orderBy('id')->get()->all();
+
+        $this->assertStringNotContainsString('transactions only', $official->scope_label);
+        $this->assertStringContainsString('ZWG transactions only', $zwg->scope_label);
+        $this->assertContains(25000, collect($zwg->lines)->firstWhere('name', 'TOTAL ASSETS')['values']);
+        $this->assertContains(1000, collect($official->lines)->firstWhere('name', 'TOTAL ASSETS')['values']);
+
+        $reviewer = User::factory()->create(['current_company_id' => $this->company->id]);
+        $reviewer->assignRole('holding-admin');
+        $reviewer->companies()->attach($this->company->id);
+        foreach ([$official, $zwg] as $statement) {
+            $this->actingAs($reviewer)->post("/statements/register/{$statement->id}/approve")->assertSessionHas('success');
+        }
+    }
+
+    public function test_currency_views_are_refused_for_other_types_and_unused_currencies(): void
+    {
+        $this->rate('2026-01-01', 25);
+        app(AccountingService::class)->recordEquityTransaction($this->company, [
+            'type' => 'contribution', 'date' => '2026-01-02', 'owner_name' => 'Owner',
+            'amount' => 25000, 'money_account_id' => $this->zwgBank->id,
+        ], $this->user->id);
+
+        $this->actingAs($this->user)->post('/statements/register', [
+            'type' => 'cash-flow', 'scope' => 'current', 'currency' => 'ZWG', 'to' => '2026-06-30',
+        ])->assertSessionHasErrors('currency');
+
+        $this->actingAs($this->user)->post('/statements/register', [
+            'type' => 'balance-sheet', 'scope' => 'current', 'currency' => 'EUR', 'to' => '2026-06-30',
+        ])->assertSessionHasErrors('currency');
+
+        $this->assertSame(0, FinancialStatement::count());
+    }
+}

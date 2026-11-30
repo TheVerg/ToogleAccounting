@@ -21,22 +21,55 @@ class ReportService
     public const MONEY_SUBTYPES = ['cash', 'bank', 'petty_cash'];
 
     /**
+     * Balancing line of a currency view: value exchanged with other
+     * currencies. Its amount ('conversions') is positive when value arrived
+     * in the viewed currency and negative when it left.
+     */
+    public const CONVERSIONS_LABEL = 'Currency conversions (net)';
+
+    /**
+     * Currencies with posted lines in scope, for the currency-view selector.
+     *
+     * @param  int[]  $companyIds
+     * @return string[]
+     */
+    public function lineCurrencies(array $companyIds): array
+    {
+        return DB::table('journal_lines as jl')
+            ->join('journal_entries as je', 'je.id', '=', 'jl.journal_entry_id')
+            ->whereIn('je.status', ['posted', 'reversed'])
+            ->whereIn('je.company_id', $companyIds)
+            ->whereNotNull('jl.currency')
+            ->distinct()->orderBy('jl.currency')
+            ->pluck('jl.currency')->all();
+    }
+
+    /**
      * Net movement per account over a period, keyed for consolidation by code.
+     *
+     * With no $currency this is the official view: every line at its
+     * base-currency value. With a $currency it is that currency's own
+     * books: only lines transacted in it, at their transaction-currency
+     * amounts, unconverted. Realised FX lines carry no transaction amount,
+     * so they drop out of a currency view.
      *
      * @param  int[]  $companyIds
      */
-    protected function accountMovements(array $companyIds, ?string $from, ?string $to, bool $eliminate): Collection
+    protected function accountMovements(array $companyIds, ?string $from, ?string $to, bool $eliminate, ?string $currency = null): Collection
     {
+        [$debit, $credit] = $currency ? ['jl.currency_debit', 'jl.currency_credit'] : ['jl.debit', 'jl.credit'];
+
         $q = DB::table('journal_lines as jl')
             ->join('journal_entries as je', 'je.id', '=', 'jl.journal_entry_id')
             ->join('accounts as a', 'a.id', '=', 'jl.account_id')
             ->whereIn('je.status', ['posted', 'reversed'])
             ->whereIn('je.company_id', $companyIds)
+            ->when($currency, fn ($q) => $q->where('jl.currency', strtoupper($currency)))
             ->groupBy('a.code', 'a.name', 'a.type', 'a.subtype')
             ->select(
                 'a.code', 'a.name', 'a.type', 'a.subtype',
-                DB::raw('SUM(jl.debit) as debit'),
-                DB::raw('SUM(jl.credit) as credit'),
+                DB::raw("SUM({$debit}) as debit"),
+                DB::raw("SUM({$credit}) as credit"),
                 // Statement presentation metadata (MAX keeps grouping by code).
                 DB::raw('MAX(a.statement_group) as statement_group'),
                 DB::raw('MAX(a.statement_line) as statement_line'),
@@ -70,9 +103,9 @@ class ReportService
         return count($companyIds) > 1;
     }
 
-    public function trialBalance(array $companyIds, ?string $from, ?string $to): array
+    public function trialBalance(array $companyIds, ?string $from, ?string $to, ?string $currency = null): array
     {
-        $rows = $this->accountMovements($companyIds, $from, $to, $this->shouldEliminate($companyIds))
+        $rows = $this->accountMovements($companyIds, $from, $to, $this->shouldEliminate($companyIds), $currency)
             ->map(function ($r) {
                 $net = round($r->debit - $r->credit, 2);
 
@@ -87,16 +120,29 @@ class ReportService
             ->filter(fn ($r) => $r['debit'] != 0 || $r['credit'] != 0)
             ->values();
 
+        // A currency's own books only balance once value exchanged with
+        // other currencies (cross-currency transfers) is shown.
+        $conversions = $currency ? round($rows->sum('debit') - $rows->sum('credit'), 2) : 0.0;
+        if (abs($conversions) >= 0.01) {
+            $rows->push([
+                'code' => '', 'name' => self::CONVERSIONS_LABEL, 'type' => 'equity',
+                'debit' => $conversions < 0 ? -$conversions : 0,
+                'credit' => $conversions > 0 ? $conversions : 0,
+            ]);
+        }
+
         return [
+            'currency' => $currency ? strtoupper($currency) : null,
+            'conversions' => $conversions,
             'rows' => $rows,
             'total_debit' => round($rows->sum('debit'), 2),
             'total_credit' => round($rows->sum('credit'), 2),
         ];
     }
 
-    public function profitLoss(array $companyIds, ?string $from, ?string $to, ?Company $layoutCompany = null): array
+    public function profitLoss(array $companyIds, ?string $from, ?string $to, ?Company $layoutCompany = null, ?string $currency = null): array
     {
-        $rows = $this->accountMovements($companyIds, $from, $to, $this->shouldEliminate($companyIds));
+        $rows = $this->accountMovements($companyIds, $from, $to, $this->shouldEliminate($companyIds), $currency);
 
         $income = $rows->where('type', 'income')
             ->map(fn ($r) => ['code' => $r->code, 'name' => $r->name,
@@ -114,6 +160,7 @@ class ReportService
         $totalExpenses = round($expenses->sum('amount'), 2);
 
         return [
+            'currency' => $currency ? strtoupper($currency) : null,
             'income' => $income,
             'expenses' => $expenses,
             'total_income' => $totalIncome,
@@ -191,9 +238,9 @@ class ReportService
             ->all();
     }
 
-    public function balanceSheet(array $companyIds, string $asOf, ?Company $layoutCompany = null): array
+    public function balanceSheet(array $companyIds, string $asOf, ?Company $layoutCompany = null, ?string $currency = null): array
     {
-        $rows = $this->accountMovements($companyIds, null, $asOf, $this->shouldEliminate($companyIds));
+        $rows = $this->accountMovements($companyIds, null, $asOf, $this->shouldEliminate($companyIds), $currency);
 
         $section = function (string $type, bool $debitNormal) use ($rows) {
             return $rows->where('type', $type)
@@ -212,11 +259,24 @@ class ReportService
         $expense = $rows->where('type', 'expense')->sum(fn ($r) => $r->debit - $r->credit);
         $earnings = round($income - $expense, 2);
 
+        // In a currency view, value exchanged with other currencies sits in
+        // equity, so the currency's own sheet balances and shows it.
+        $conversions = 0.0;
+        if ($currency) {
+            $conversions = round($assets->sum('amount') - $liabilities->sum('amount') - $equity->sum('amount') - $earnings, 2);
+            if (abs($conversions) >= 0.01) {
+                $equity = $equity->push(['code' => '', 'name' => self::CONVERSIONS_LABEL,
+                    'amount' => $conversions, 'group' => null, 'line' => null])->values();
+            }
+        }
+
         $totalAssets = round($assets->sum('amount'), 2);
         $totalLiabilities = round($liabilities->sum('amount'), 2);
         $totalEquity = round($equity->sum('amount') + $earnings, 2);
 
         return [
+            'currency' => $currency ? strtoupper($currency) : null,
+            'conversions' => $conversions,
             'assets' => $assets,
             'liabilities' => $liabilities,
             'equity' => $equity,
