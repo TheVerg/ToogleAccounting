@@ -117,6 +117,12 @@ class StatementRegisterController extends ReportController
             return back()->with('error', 'This statement is already approved.');
         }
 
+        // Four eyes: whoever generated the statement does not approve it,
+        // unless they are a system admin (a business may have only one).
+        if ((int) $financialStatement->generated_by === $request->user()->id && ! $request->user()->isSystemAdmin()) {
+            return back()->with('error', 'You generated this statement, so someone else must approve it.');
+        }
+
         // Only one approved statement per type and period.
         $duplicate = FinancialStatement::where('company_id', $financialStatement->company_id)
             ->where('type', $financialStatement->type)

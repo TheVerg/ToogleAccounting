@@ -69,6 +69,12 @@ class PayrollController extends Controller
     {
         abort_unless($payrollRun->company_id === $request->user()->current_company_id, 403);
 
+        // Four eyes: whoever generated the run does not approve it, unless
+        // they are a system admin (a business may have only one).
+        if ((int) $payrollRun->created_by === $request->user()->id && ! $request->user()->isSystemAdmin()) {
+            return back()->with('error', 'You generated this payroll run, so someone else must approve it.');
+        }
+
         $data = $request->validate([
             'adjustments' => ['array'],
             'adjustments.*.employee_id' => ['required', 'integer'],

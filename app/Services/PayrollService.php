@@ -167,11 +167,14 @@ class PayrollService
      */
     public function approve(PayrollRun $run, array $adjustments, int $userId): PayrollRun
     {
-        if ($run->isApproved()) {
-            throw new InvalidArgumentException('This payroll run is already approved.');
-        }
-
         return DB::transaction(function () use ($run, $adjustments, $userId) {
+            // Re-read under a row lock: two approvals of the same run (a
+            // double click, two tabs) must not both post to the ledger.
+            $run = PayrollRun::whereKey($run->id)->lockForUpdate()->firstOrFail();
+            if ($run->isApproved()) {
+                throw new InvalidArgumentException('This payroll run is already approved.');
+            }
+
             if ($adjustments) {
                 $run->load('items.employee.components');
                 $run->load('items.employee.loans');
