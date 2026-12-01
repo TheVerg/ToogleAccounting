@@ -11,7 +11,7 @@ The default Compose stack is intended for production. It runs immutable applicat
 - `mysql`: private MySQL 8.4 database with a persistent volume.
 - `backup`: on-demand maintenance profile that exports the database and private attachments.
 
-TLS must terminate in a host reverse proxy or load balancer in front of `HTTP_PORT`. Do not expose port 8080 directly to the internet.
+TLS must terminate in a host reverse proxy or load balancer in front of `HTTP_PORT`. Do not expose port 8081 directly to the internet.
 
 ## First deployment
 
@@ -40,20 +40,20 @@ docker compose --env-file .env.production up -d
 docker compose --env-file .env.production ps
 ```
 
-Check `http://127.0.0.1:8080/up` from the server and the HTTPS `/up` URL externally.
+Check `http://127.0.0.1:8081/up` from the server and the HTTPS `/up` URL externally.
 
 ## HTTPS
 
-Point the domain to the server and proxy HTTPS traffic to `127.0.0.1:8080`. For example, a host-installed Caddy configuration is:
+Point the domain to the server and proxy HTTPS traffic to `127.0.0.1:8081`. For example, a host-installed Caddy configuration is:
 
 ```caddyfile
 accounting.example.com {
     encode zstd gzip
-    reverse_proxy 127.0.0.1:8080
+    reverse_proxy 127.0.0.1:8081
 }
 ```
 
-Keep ports 80/443 open for the TLS proxy. Restrict 8080 and never open MySQL port 3306 publicly.
+Keep ports 80/443 open for the TLS proxy. Restrict 8081 and never open MySQL port 3306 publicly.
 
 ## Updating
 
@@ -89,7 +89,7 @@ Test restoration regularly in a separate staging environment:
 
 ```bash
 sha256sum -c SHA256SUMS
-gunzip -c database.sql.gz | docker compose --env-file .env.production exec -T mysql mysql -u holdco -p holdco
+gunzip -c database.sql.gz | docker compose --env-file .env.production exec -T mysql mysql -u toggle -p toggle
 docker compose --env-file .env.production stop app queue scheduler
 tar -xzf storage-app.tar.gz -C /path/to/restored/storage/app
 ```

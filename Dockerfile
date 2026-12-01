@@ -1,13 +1,28 @@
+# resources/js/app.js imports Ziggy from the Composer package
+# (vendor/tightenco/ziggy), so the PHP dependencies must exist before Vite runs.
+FROM composer:2 AS vendor
+
+WORKDIR /app
+COPY composer.json composer.lock ./
+RUN composer install \
+    --no-dev \
+    --no-interaction \
+    --no-scripts \
+    --no-autoloader \
+    --ignore-platform-reqs \
+    --prefer-dist
+
 FROM node:22-alpine AS frontend
 
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
+COPY --from=vendor /app/vendor/tightenco/ziggy ./vendor/tightenco/ziggy
 COPY resources ./resources
 COPY vite.config.js postcss.config.js tailwind.config.js jsconfig.json ./
 RUN npm run build
 
-FROM php:8.3-fpm-bookworm AS php-base
+FROM php:8.4-fpm-bookworm AS php-base
 
 WORKDIR /var/www/html
 

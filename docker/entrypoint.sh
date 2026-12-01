@@ -7,9 +7,16 @@ if [ "${APP_ENV:-production}" = "production" ]; then
         exit 1
     fi
 
-    php artisan config:cache
-    php artisan route:cache
-    php artisan view:cache
+    gosu www-data php artisan config:cache
+    gosu www-data php artisan route:cache
+    gosu www-data php artisan view:cache
+fi
+
+# The PHP-FPM master must start as root: it opens the container's stderr
+# (/proc/self/fd/2) for its log and then runs the request workers as
+# www-data (user/group in www.conf). Everything else runs as www-data.
+if [ "${1:-}" = "php-fpm" ]; then
+    exec "$@"
 fi
 
 exec gosu www-data "$@"

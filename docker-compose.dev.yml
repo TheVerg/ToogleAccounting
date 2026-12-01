@@ -48,9 +48,9 @@ services:
 
   mysql:
     environment:
-      MYSQL_DATABASE: ${DB_DATABASE:-holdco}
-      MYSQL_USER: ${DB_USERNAME:-holdco}
-      MYSQL_PASSWORD: ${DB_PASSWORD:-holdco}
+      MYSQL_DATABASE: ${DB_DATABASE:-toggle}
+      MYSQL_USER: ${DB_USERNAME:-toggle}
+      MYSQL_PASSWORD: ${DB_PASSWORD:-toggle}
       MYSQL_ROOT_PASSWORD: ${DB_ROOT_PASSWORD:-root}
     ports:
       - "127.0.0.1:3306:3306"
