@@ -15,6 +15,7 @@ use App\Http\Controllers\DividendController;
 use App\Http\Controllers\EmployeeController;
 use App\Http\Controllers\EmployeeLoanController;
 use App\Http\Controllers\EquityController;
+use App\Http\Controllers\CurrencyController;
 use App\Http\Controllers\ExchangeRateController;
 use App\Http\Controllers\ExpenseController;
 use App\Http\Controllers\ExpenseExportController;
@@ -241,6 +242,12 @@ Route::middleware(['auth', 'company'])->group(function () {
     });
 
     // Exchange rates (multi-currency master data)
+    Route::get('/settings/currencies', [CurrencyController::class, 'index'])
+        ->middleware('permission:accounts.view')->name('settings.currencies.index');
+    Route::put('/settings/currencies/companies/{company}', [CurrencyController::class, 'updateCompany'])
+        ->name('settings.currencies.company');
+    Route::post('/settings/currencies', [CurrencyController::class, 'store'])->name('settings.currencies.store');
+    Route::put('/settings/currencies/{currency}', [CurrencyController::class, 'update'])->name('settings.currencies.update');
     Route::get('/settings/exchange-rates', [ExchangeRateController::class, 'index'])
         ->middleware('permission:accounts.view')->name('settings.exchange-rates.index');
     Route::post('/settings/exchange-rates', [ExchangeRateController::class, 'store'])

@@ -193,7 +193,7 @@ class ComplianceController extends Controller
             return back()->with('error', 'Adjustments are locked after preparation. Reopen the return before changing adjustments.');
         }
         $data = $request->validate([
-            'currency' => ['required', 'string', 'size:3'],
+            'currency' => ['required', 'string', 'size:3', Rule::in($complianceReturn->company->enabledCurrencyCodes())],
             'category' => ['required', Rule::in(['imported_goods', 'imported_services', 'vat_withholding', 'output_adjustment', 'input_adjustment', 'other'])],
             'description' => ['required', 'string', 'max:255'],
             'tax_amount' => ['required', 'numeric', 'between:-999999999999.99,999999999999.99'],
@@ -409,10 +409,10 @@ class ComplianceController extends Controller
         return $builder->build($return->company, $return->period_from->toDateString(), $return->period_to->toDateString(), $return);
     }
 
-    /** Currencies an adjustment may be booked in: the company's own plus any it has rates for. */
+    /** Currencies an adjustment may be booked in: the company's enabled currencies. */
     protected function currencies($company): array
     {
-        return collect([$company->currency, 'USD', 'ZWG'])->filter()->unique()->values()->all();
+        return $company->enabledCurrencyCodes();
     }
 
     protected function authorizeReturn(Request $request, ComplianceReturn $return): void

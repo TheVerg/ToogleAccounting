@@ -96,12 +96,7 @@ class ExchangeRateService
     /** Distinct currencies the system knows about (base + any with rates). */
     public function knownCurrencies(Company $company): array
     {
-        $currencies = ExchangeRate::query()
-            ->select('base_currency')->distinct()->pluck('base_currency')
-            ->merge(ExchangeRate::query()->select('quote_currency')->distinct()->pluck('quote_currency'))
-            ->push($company->currency, 'USD', 'ZWG')
-            ->unique()->sort()->values()->all();
-
-        return $currencies;
+        // The currencies the company chose on Settings > Currencies, base first.
+        return $company->enabledCurrencyCodes();
     }
 }

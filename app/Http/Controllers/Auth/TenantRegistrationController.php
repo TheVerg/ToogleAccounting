@@ -26,6 +26,7 @@ class TenantRegistrationController extends Controller
         return Inertia::render('Auth/Register', [
             'inviteRequired' => (bool) config('services.signup.invite_code'),
             'trialDays' => (int) config('services.signup.trial_days'),
+            'currencyOptions' => \App\Models\Currency::where('is_active', true)->orderBy('code')->get(['code', 'name']),
         ]);
     }
 
@@ -36,7 +37,7 @@ class TenantRegistrationController extends Controller
             'name' => ['required', 'string', 'max:255'],
             'email' => ['required', 'string', 'lowercase', 'email', 'max:255', 'unique:users,email'],
             'password' => ['required', 'confirmed', Password::defaults()],
-            'currency' => ['required', Rule::in(['USD', 'ZWG'])],
+            'currency' => ['required', Rule::in(\App\Models\Currency::activeCodes())],
             'terms' => ['accepted'],
             'invite_code' => [
                 Rule::requiredIf((bool) config('services.signup.invite_code')),

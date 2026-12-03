@@ -15,6 +15,7 @@ class CompanyController extends Controller
     public function index(): Response
     {
         return Inertia::render('Companies/Index', [
+            'currencyOptions' => \App\Models\Currency::where('is_active', true)->orderBy('code')->get(['code', 'name']),
             'companies' => Company::with([
                 'parent:id,name',
                 'fiscalDevices:id,company_id,environment,status',
@@ -36,7 +37,7 @@ class CompanyController extends Controller
             'type' => ['required', Rule::in(['holding', 'subsidiary'])],
             'parent_id' => ['nullable', 'integer',
                 Rule::exists('companies', 'id')->where('tenant_id', $tenantId)],
-            'currency' => ['required', 'string', 'size:3'],
+            'currency' => ['required', 'string', 'size:3', Rule::exists('currencies', 'code')->where('is_active', true)],
             'email' => ['nullable', 'email', 'max:255'],
             'phone' => ['nullable', 'string', 'max:40'],
             'address' => ['nullable', 'string'],
@@ -65,7 +66,7 @@ class CompanyController extends Controller
             'type' => ['required', Rule::in(['holding', 'subsidiary'])],
             'parent_id' => ['nullable', 'integer', Rule::notIn([$company->id]),
                 Rule::exists('companies', 'id')->where('tenant_id', $tenantId)],
-            'currency' => ['required', 'string', 'size:3'],
+            'currency' => ['required', 'string', 'size:3', Rule::exists('currencies', 'code')->where('is_active', true)],
             'email' => ['nullable', 'email', 'max:255'],
             'phone' => ['nullable', 'string', 'max:40'],
             'address' => ['nullable', 'string'],

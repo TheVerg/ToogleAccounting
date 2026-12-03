@@ -136,3 +136,20 @@ closing rate. Deferred to last — proper accounting, but most SME value comes e
 - Rates need high precision (`decimal(18,6)`); money amounts stay `decimal(18,2)`.
 - Suggested starting point: exchange rates table + currency on money accounts —
   everything else hangs off those two.
+
+## Currency register and per-company currencies (2026-12-03)
+
+- `currencies` is a shared, seeded register (USD, ZWG, ZAR, BWP, ZMW, MZN, MWK, NAD, KES, TZS,
+  EUR, GBP, CNY, INR, AED). Only the platform admin adds entries or switches them off; a
+  currency that is any company's base cannot be switched off.
+- `company_currency` holds the currencies each company trades in. The base currency is always
+  enabled. The migration enabled, for each existing company, every currency it already had
+  records or rates in.
+- **Settings › Currencies**: the organisation owner (system-admin, or `companies.manage`) picks
+  each company's currencies. Switching one off hides it from new entries only.
+- `Company::enabledCurrencyCodes()` (base first) is shared to every page as
+  `auth.currentCompany.currencies` and drives: invoice, account and exchange-rate currency
+  validation and pickers, the compliance adjustment currency, the VAT7 rows (one per enabled
+  currency, plus any other currency with documents in the period), registration and the
+  company base-currency picker.
+- Tax rates do not vary by currency; the Tax Rates page shows the currencies they apply to.

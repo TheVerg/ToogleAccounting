@@ -76,10 +76,11 @@ class ExchangeRateController extends Controller
         $data = $request->validate([
             'date' => ['required', 'date', 'before_or_equal:today'],
             'quote_currency' => ['required', 'string', 'size:3',
-                Rule::notIn([$company->currency])],
+                Rule::notIn([$company->currency]), Rule::in($company->enabledCurrencyCodes())],
             'rate' => ['required', 'numeric', 'gt:0'],
         ], [
             'quote_currency.not_in' => 'Enter the rate for a currency other than the base currency.',
+            'quote_currency.in' => 'Enable this currency for the company under Settings > Currencies first.',
         ]);
 
         // Manual rates belong to this tenant only; the shared auto-fetched

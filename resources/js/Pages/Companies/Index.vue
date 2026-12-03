@@ -6,7 +6,7 @@ import { Head, router, useForm } from '@inertiajs/vue3';
 import { computed, ref } from 'vue';
 import { can } from '@/lib/helpers';
 
-const props = defineProps({ companies: Array });
+const props = defineProps({ companies: Array, currencyOptions: Array });
 
 const showModal = ref(false);
 const editing = ref(null);
@@ -214,7 +214,10 @@ const destroy = (company) => {
                     </div>
                     <div>
                         <label class="mb-1 block text-sm text-gray-600">Currency</label>
-                        <input v-model="form.currency" maxlength="3" class="w-full rounded-md border-gray-300 text-sm uppercase" required />
+                        <select v-model="form.currency" class="w-full rounded-md border-gray-300 text-sm" required>
+                            <option v-for="c in currencyOptions" :key="c.code" :value="c.code">{{ c.code }} — {{ c.name }}</option>
+                        </select>
+                        <p class="mt-1 text-xs text-gray-400">Base (reporting) currency. Other currencies: <a href="/settings/currencies" class="underline">Settings › Currencies</a>.</p>
                     </div>
                     <div>
                         <label class="mb-1 block text-sm text-gray-600">Type</label>

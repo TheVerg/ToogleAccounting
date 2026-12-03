@@ -36,7 +36,10 @@ class ComplianceWorkspaceService
         // cancel the original receipt, so they must not remain in VAT sales totals.
         $reportableInvoices = $invoices->where('status', '!=', 'void');
         $adjustments = $return?->adjustments()->get() ?? collect();
-        $currencies = collect(['USD', 'ZWG'])
+        // One row per currency the company trades in, plus any other currency
+        // it actually has documents in this period (a currency switched off
+        // later must still be declared).
+        $currencies = collect($company->enabledCurrencyCodes())
             ->merge($reportableInvoices->pluck('currency'))->merge($expenses->pluck('currency'))
             ->merge($adjustments->pluck('currency'))->filter()->map(fn ($c) => strtoupper($c))->unique()->sort();
 

@@ -178,7 +178,7 @@ const typeBadge = {
                         <label class="mb-1 block text-sm text-gray-600">Currency</label>
                         <select v-model="form.currency" class="w-full rounded-md border-gray-300 text-sm">
                             <option value="">{{ baseCurrency }} (base)</option>
-                            <option v-for="c in ['USD', 'ZWG'].filter((c) => c !== baseCurrency)" :key="c" :value="c">{{ c }}</option>
+                            <option v-for="c in ($page.props.auth.currentCompany?.currencies ?? []).filter((c) => c !== baseCurrency)" :key="c" :value="c">{{ c }}</option>
                         </select>
                         <p class="mt-1 text-xs text-gray-400">Transactions through this account happen in its currency</p>
                         <p v-if="form.errors.currency" class="mt-1 text-xs text-red-600">{{ form.errors.currency }}</p>

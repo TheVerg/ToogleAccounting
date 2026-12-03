@@ -80,7 +80,7 @@ class InvoiceController extends Controller
             'contact_name' => ['nullable', 'string', 'max:255', 'required_without:contact_id'],
             'issue_date' => ['required', 'date'],
             'due_date' => ['nullable', 'date', 'after_or_equal:issue_date'],
-            'currency' => ['nullable', 'string', 'size:3'],
+            'currency' => ['nullable', 'string', 'size:3', Rule::in($user->currentCompany->enabledCurrencyCodes())],
             'exchange_rate' => ['nullable', 'numeric', 'gt:0'],
             'tax_rate_id' => ['nullable', 'integer', CompanyRules::taxRate($companyId)],
             'tax_group_id' => ['nullable', 'integer', Rule::exists('tax_groups', 'id')->where('company_id', $companyId)->where('is_active', true)],

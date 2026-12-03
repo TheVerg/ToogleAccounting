@@ -63,6 +63,8 @@ class HandleInertiaRequests extends Middleware
                             'code' => $user->currentCompany->code,
                             'type' => $user->currentCompany->type,
                             'currency' => $user->currentCompany->currency,
+                            // Base first; the currencies forms may offer.
+                            'currencies' => $user->currentCompany->enabledCurrencyCodes(),
                         ] : null,
                 ];
             },

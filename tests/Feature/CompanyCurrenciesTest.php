@@ -1,0 +1,129 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\Company;
+use App\Models\Currency;
+use App\Models\User;
+use App\Services\TenantProvisioningService;
+use Database\Seeders\RolesAndPermissionsSeeder;
+use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\Hash;
+use Tests\TestCase;
+
+/**
+ * The owner picks, per company, which currencies from the shared list it
+ * trades in; those drive the forms, rates and the VAT return rows.
+ */
+class CompanyCurrenciesTest extends TestCase
+{
+    use RefreshDatabase;
+
+    protected array $org;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->seed(RolesAndPermissionsSeeder::class);
+        $this->org = app(TenantProvisioningService::class)
+            ->provision('Alpha Group', 'Owner', 'owner@alpha.test', Hash::make('password'));
+    }
+
+    protected function accountant(): User
+    {
+        $company = $this->org['company'];
+        $user = User::factory()->create(['current_company_id' => $company->id]);
+        $user->forceFill(['tenant_id' => $this->org['tenant']->id])->save();
+        $user->companies()->attach($company->id);
+        setPermissionsTeamId($company->id);
+        $user->assignRole('accountant');
+
+        return $user;
+    }
+
+    public function test_the_register_is_seeded_and_a_new_company_starts_with_its_base_currency(): void
+    {
+        $this->assertTrue(Currency::where('code', 'ZAR')->exists());
+        $this->assertSame(['USD'], $this->org['company']->enabledCurrencyCodes());
+    }
+
+    public function test_the_owner_enables_currencies_and_the_base_cannot_be_removed(): void
+    {
+        $company = $this->org['company'];
+
+        $this->actingAs($this->org['owner'])
+            ->put("/settings/currencies/companies/{$company->id}", ['codes' => ['ZWG', 'ZAR']])
+            ->assertSessionHas('success');
+        $this->assertSame(['USD', 'ZAR', 'ZWG'], $company->fresh()->enabledCurrencyCodes());
+
+        // Leaving USD out does not remove the base currency.
+        $this->actingAs($this->org['owner'])
+            ->put("/settings/currencies/companies/{$company->id}", ['codes' => ['ZWG']]);
+        $this->assertSame(['USD', 'ZWG'], $company->fresh()->enabledCurrencyCodes());
+
+        // Shared with every page for the currency pickers.
+        $this->actingAs($this->org['owner'])->get('/settings/currencies')->assertOk()
+            ->assertInertia(fn ($page) => $page->component('Settings/Currencies')
+                ->where('auth.currentCompany.currencies', ['USD', 'ZWG']));
+    }
+
+    public function test_codes_outside_the_register_are_rejected(): void
+    {
+        $this->actingAs($this->org['owner'])
+            ->put("/settings/currencies/companies/{$this->org['company']->id}", ['codes' => ['XYZ']])
+            ->assertSessionHasErrors('codes.0');
+    }
+
+    public function test_only_the_owner_changes_currencies_and_only_for_their_own_companies(): void
+    {
+        $company = $this->org['company'];
+        $this->actingAs($this->accountant())
+            ->put("/settings/currencies/companies/{$company->id}", ['codes' => ['ZWG']])->assertForbidden();
+
+        $other = app(TenantProvisioningService::class)->provision('Beta Group', 'Owner', 'owner@beta.test', Hash::make('password'));
+        $this->actingAs($this->org['owner'])
+            ->put("/settings/currencies/companies/{$other['company']->id}", ['codes' => ['ZWG']])->assertNotFound();
+    }
+
+    public function test_only_the_platform_admin_maintains_the_shared_list(): void
+    {
+        $this->actingAs($this->org['owner'])
+            ->post('/settings/currencies', ['code' => 'JPY', 'name' => 'Japanese Yen'])->assertForbidden();
+
+        $admin = $this->org['owner'];
+        $admin->forceFill(['is_platform_admin' => true])->save();
+        $admin = $admin->fresh();
+        $this->actingAs($admin)->post('/settings/currencies', ['code' => 'jpy', 'name' => 'Japanese Yen'])
+            ->assertSessionHas('success');
+        $this->assertTrue(Currency::where('code', 'JPY')->exists());
+
+        // A currency that is some company's base cannot be switched off.
+        $usd = Currency::where('code', 'USD')->first();
+        $this->actingAs($admin)->put("/settings/currencies/{$usd->id}", ['name' => 'US Dollar', 'is_active' => false])
+            ->assertSessionHas('error');
+        $this->assertTrue($usd->fresh()->is_active);
+    }
+
+    public function test_the_vat_return_has_a_row_per_enabled_currency(): void
+    {
+        $company = $this->org['company'];
+        $company->enableCurrencies('ZAR');
+
+        $workspace = app(\App\Services\Compliance\ComplianceWorkspaceService::class)
+            ->build($company, '2026-07-01', '2026-07-31');
+
+        $this->assertSame(['USD', 'ZAR'], collect($workspace['schedules'])->pluck('currency')->sort()->values()->all());
+    }
+
+    public function test_invoices_and_rates_only_accept_enabled_currencies(): void
+    {
+        $this->actingAs($this->org['owner'])->post('/settings/exchange-rates', [
+            'date' => now()->toDateString(), 'quote_currency' => 'ZAR', 'rate' => 18.5,
+        ])->assertSessionHasErrors('quote_currency');
+
+        $this->org['company']->enableCurrencies('ZAR');
+        $this->actingAs($this->org['owner'])->post('/settings/exchange-rates', [
+            'date' => now()->toDateString(), 'quote_currency' => 'ZAR', 'rate' => 18.5,
+        ])->assertSessionHasNoErrors();
+    }
+}

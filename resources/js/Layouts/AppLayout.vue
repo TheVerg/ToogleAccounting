@@ -99,6 +99,7 @@ const nav = computed(() => [
             { label: 'Contacts', href: '/contacts', icon: 'contacts', show: canDo('contacts.view') },
             { label: 'Shareholders', href: '/shareholders', icon: 'users', show: canDo('equity.view') },
             { label: 'Tax Rates', href: '/taxes/rates', icon: 'taxes', show: canDo('taxes.manage') },
+            { label: 'Currencies', href: '/settings/currencies', icon: 'taxes', show: canDo('accounts.view') },
             { label: 'Exchange Rates', href: '/settings/exchange-rates', icon: 'taxes', show: canDo('accounts.view') },
             { label: 'Payroll Rules', href: '/settings/payroll-statutory', icon: 'taxes', show: canDo('payroll.manage') },
             { label: 'Ratio Configuration', href: '/settings/ratio-benchmarks', icon: 'benchmarks', show: canDo('reports.view') },
@@ -339,6 +340,9 @@ const pageDescription = computed(() => {
     }
     if (path === '/taxes/rates') {
         return 'Configure tax rates used when recording revenue, expenses, and tax summaries.';
+    }
+    if (path === '/settings/currencies') {
+        return 'Choose the currencies each company trades in; they appear in forms, rates and the VAT return.';
     }
     if (path === '/settings/exchange-rates') {
         return 'Enter daily exchange rates for multi-currency trading; the latest rate carries forward.';

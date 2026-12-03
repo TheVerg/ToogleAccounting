@@ -71,6 +71,12 @@ const submit = () => {
     <Head title="Tax Rates" />
     <AppLayout>
         <template #title>Tax Rates</template>
+        <p class="mb-4 flex flex-wrap items-center gap-2 rounded-md border border-slate-200 bg-white px-4 py-3 text-sm text-slate-600">
+            These rates apply in every currency this company uses:
+            <span v-for="c in ($page.props.auth.currentCompany?.currencies ?? [])" :key="c" class="rounded bg-slate-100 px-1.5 py-0.5 font-mono text-xs font-semibold text-slate-700">{{ c }}</span>
+            <span>— tax is calculated and declared in the currency of each invoice.</span>
+            <a href="/settings/currencies" class="text-brand-600 underline">Change currencies</a>
+        </p>
         <div class="mb-5 flex w-fit rounded-md border border-slate-300 bg-white p-0.5 text-sm">
             <button class="rounded px-4 py-2" :class="activeTab === 'taxes' ? 'bg-slate-900 text-white' : 'text-slate-600'" @click="activeTab = 'taxes'">All Taxes</button>
             <button class="rounded px-4 py-2" :class="activeTab === 'groups' ? 'bg-slate-900 text-white' : 'text-slate-600'" @click="activeTab = 'groups'">Tax Groups</button>

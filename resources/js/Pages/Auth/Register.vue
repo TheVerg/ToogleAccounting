@@ -11,6 +11,7 @@ import { Head, Link, useForm } from '@inertiajs/vue3';
 const props = defineProps({
     inviteRequired: Boolean,
     trialDays: Number,
+    currencyOptions: { type: Array, default: () => [{ code: 'USD', name: 'US Dollar' }, { code: 'ZWG', name: 'Zimbabwe Gold' }] },
 });
 
 const form = useForm({
@@ -83,11 +84,10 @@ const submit = () => {
             <div class="mt-4">
                 <InputLabel for="currency" value="Base currency" />
                 <select id="currency" v-model="form.currency" class="mt-1 block w-full rounded-md border-gray-300 text-sm shadow-sm focus:border-brand-500 focus:ring-brand-500">
-                    <option value="USD">USD — United States Dollar</option>
-                    <option value="ZWG">ZWG — Zimbabwe Gold</option>
+                    <option v-for="c in currencyOptions" :key="c.code" :value="c.code">{{ c.code }} — {{ c.name }}</option>
                 </select>
                 <p class="mt-1 text-xs text-slate-400">
-                    The currency your financial statements are prepared in — usually USD. You can still trade and invoice in both.
+                    The currency your financial statements are prepared in — usually USD. You can add the other currencies you trade in afterwards, under Settings › Currencies.
                 </p>
                 <InputError class="mt-2" :message="form.errors.currency" />
             </div>
