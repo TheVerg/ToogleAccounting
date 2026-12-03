@@ -14,7 +14,7 @@ class PayrollRun extends Model
 
     protected $fillable = [
         'company_id', 'reference', 'period_from', 'period_to', 'pay_date',
-        'money_account_id', 'currency', 'exchange_rate', 'status', 'total_gross', 'total_deductions', 'total_net',
+        'money_account_id', 'split_accounts', 'currency', 'exchange_rate', 'status', 'total_gross', 'total_deductions', 'total_net',
         'total_employer_costs', 'notes', 'compliance_warnings', 'journal_entry_id', 'created_by', 'approved_by', 'approved_at', 'deleted_by',
     ];
 
@@ -28,6 +28,7 @@ class PayrollRun extends Model
         'total_employer_costs' => 'decimal:2',
         'exchange_rate' => 'decimal:6',
         'compliance_warnings' => 'array',
+        'split_accounts' => 'array',
         'approved_at' => 'datetime',
     ];
 

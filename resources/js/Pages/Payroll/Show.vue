@@ -8,7 +8,21 @@ import { money, fmtDate } from '@/lib/helpers';
 const props = defineProps({
     run: Object,
     canApprove: Boolean,
+    splitAccounts: { type: Array, default: () => [] },
 });
+
+// Net pay per currency it is paid in: the base share and each split share.
+const netByCurrency = computed(() => {
+    const out = {};
+    for (const item of props.run.items ?? []) {
+        const s = item.split;
+        const base = s ? Number(s.local?.net ?? 0) : Number(item.net ?? 0);
+        out[item.currency] = (out[item.currency] ?? 0) + base;
+        if (s) out[s.currency] = (out[s.currency] ?? 0) + Number(s.foreign?.net ?? 0);
+    }
+    return Object.entries(out).filter(([, v]) => Math.abs(v) >= 0.005);
+});
+const hasSplit = computed(() => (props.run.items ?? []).some((i) => i.split));
 
 const statusBadge = {
     draft: 'bg-amber-100 text-amber-800',
@@ -153,6 +167,10 @@ const submitApprove = () => {
 
         <div class="mb-5 flex flex-wrap items-center gap-x-2 gap-y-1 text-sm text-slate-600">
             <span>{{ run.money_account?.name }}</span>
+            <template v-for="a in splitAccounts" :key="a.currency">
+                <span class="text-slate-300">·</span>
+                <span>{{ a.currency }} share from {{ a.name ?? 'missing account' }}</span>
+            </template>
             <span class="text-slate-300">·</span>
             <span>{{ fmtDate(run.period_from) }} – {{ fmtDate(run.period_to) }}</span>
             <span class="text-slate-300">·</span>
@@ -188,6 +206,15 @@ const submitApprove = () => {
                 <div class="mt-1 text-2xl font-bold tabular-nums text-slate-800">{{ money(adjustedTotals.employerCosts) }}</div>
                 <div class="mt-1 text-xs text-slate-500">Cost to company {{ money(adjustedTotals.costToCompany) }}</div>
             </div>
+        </div>
+
+        <div v-if="hasSplit" class="mb-6 rounded-lg border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900">
+            <div class="font-semibold">Net pay to transfer, by currency</div>
+            <div class="mt-1 flex flex-wrap gap-x-6 gap-y-1">
+                <span v-for="[cur, amount] in netByCurrency" :key="cur" class="tabular-nums"><strong>{{ cur }}</strong> {{ money(amount, cur) }}</span>
+            </div>
+            <p class="mt-2 text-xs text-blue-800">Figures above the table are in {{ run.currency }}. Split shares are converted at the pay-date rate;
+                PAYE and AIDS levy on them are owed to ZIMRA in that currency.</p>
         </div>
 
         <!-- Payroll table -->
@@ -232,7 +259,12 @@ const submitApprove = () => {
                             <td class="px-5 py-3 text-right tabular-nums text-slate-700">{{ money(item.basic) }}</td>
                             <td class="px-5 py-3 text-right tabular-nums text-slate-700">{{ money(item.earnings_addons) }}</td>
                             <td class="px-5 py-3 text-right tabular-nums text-slate-700">{{ money(item.deductions_total) }}</td>
-                            <td class="px-5 py-3 text-right font-bold tabular-nums text-slate-800">{{ money(item.net) }}</td>
+                            <td class="px-5 py-3 text-right font-bold tabular-nums text-slate-800">
+                                {{ money(item.net) }}
+                                <div v-if="item.split" class="text-xs font-normal text-slate-500">
+                                    {{ money(item.split.local.net, item.currency) }} + {{ money(item.split.foreign.net, item.split.currency) }}
+                                </div>
+                            </td>
                             <td class="px-5 py-3 text-right">
                                 <a
                                     :href="`/payroll/${run.id}/items/${item.id}/payslip`"

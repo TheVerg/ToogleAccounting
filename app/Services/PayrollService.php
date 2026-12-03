@@ -26,6 +26,7 @@ class PayrollService
         protected JournalService $journal,
         protected ChartOfAccountsService $chart,
         protected StatutoryPayrollService $statutory,
+        protected ExchangeRateService $rates,
     ) {}
 
     /** Build one employee's pay slip. $onceOff: extra [{kind,code,name,amount}]. */
@@ -76,14 +77,27 @@ class PayrollService
             ];
         }
 
+        $currency = strtoupper($currency ?? $employee->pay_currency ?? $employee->company->currency);
+        $split = $payDate ? $this->splitTerms($employee, $assignment, $currency, $payDate) : null;
+
         $warnings = [];
         if ($payDate) {
             $grossBeforeStatutory = round(collect($lines)->where('kind', 'earning')->sum('amount'), 2);
+            // A split salary with a USD part is taxed on the USD table (ZIMRA:
+            // "for salaries with both local and USD currency components use the
+            // USD tax tables"), so the whole salary is converted, taxed, and the
+            // results converted back to the run currency.
+            $taxRate = $split['tax_rate'] ?? 1.0;
             $result = $this->statutory->calculate(
-                $employee, $grossBeforeStatutory, Carbon::parse($payDate),
+                $employee, round($grossBeforeStatutory * $taxRate, 2), Carbon::parse($payDate),
                 $assignment?->pay_frequency ?? $employee->pay_frequency,
-                $currency ?? $employee->pay_currency ?? $employee->company->currency,
+                $split['tax_table'] ?? $currency,
             );
+            if ($taxRate != 1.0) {
+                $back = fn (array $line) => ['amount' => round((float) $line['amount'] / $taxRate, 2)] + $line;
+                $result['lines'] = array_map($back, $result['lines']);
+                $result['employerCosts'] = array_map($back, $result['employerCosts']);
+            }
             // Statutory lines replace legacy hand-entered lines with the same codes.
             $codes = collect($result['lines'])->pluck('code');
             $lines = collect($lines)->reject(fn ($line) => $line['source'] === 'recurring' && $codes->contains($line['code']))
@@ -94,21 +108,125 @@ class PayrollService
         $earnings = round(collect($lines)->where('kind', 'earning')->sum('amount'), 2);
         $deductions = round(collect($lines)->where('kind', 'deduction')->sum('amount'), 2);
         $employerCosts = round(collect($lines)->where('kind', 'employer_cost')->sum('amount'), 2);
+        $net = round($earnings - $deductions, 2);
+
+        if ($split) {
+            $split = $this->apportion($split, [
+                'gross' => $earnings,
+                'net' => $net,
+                'paye' => round(collect($lines)->where('code', 'paye')->sum('amount'), 2),
+                'aids_levy' => round(collect($lines)->where('code', 'aids_levy')->sum('amount'), 2),
+            ]);
+        }
 
         return [
             'employee_id' => $employee->id,
             'employee_name' => $employee->full_name,
             'job_title' => $assignment?->job_title ?? $employee->job_title,
-            'currency' => $currency ?? $employee->pay_currency ?? $employee->company->currency,
+            'currency' => $currency,
             'basic' => $basic,
             'earnings_total' => $earnings,
             'deductions_total' => $deductions,
             'gross' => $earnings,
-            'net' => round($earnings - $deductions, 2),
+            'net' => $net,
             'employer_costs_total' => $employerCosts,
             'lines' => $lines,
+            'split' => $split,
             '_warnings' => $warnings,
         ];
+    }
+
+    /**
+     * The terms of an employee's split pay for this run, or null when they are
+     * paid wholly in the run currency. Rates are foreign units per one unit of
+     * the run (base) currency, as stored under Settings > Exchange rates.
+     */
+    protected function splitTerms(Employee $employee, ?EmployeeAssignment $assignment, string $currency, $payDate): ?array
+    {
+        $splitCurrency = strtoupper((string) $employee->split_currency);
+        $percent = round((float) $employee->split_percent, 2);
+        if ($splitCurrency === '' || $splitCurrency === $currency || $percent <= 0) {
+            return null;
+        }
+        $percent = min($percent, 100.0);
+
+        $company = $assignment?->company ?? $employee->company;
+        $date = Carbon::parse($payDate);
+        try {
+            $rate = $this->rates->rateFor($company, $splitCurrency, $date);
+            $taxTable = in_array('USD', [$currency, $splitCurrency], true) ? 'USD' : $currency;
+            $taxRate = $taxTable === $currency ? 1.0 : $this->rates->rateFor($company, $taxTable, $date);
+        } catch (InvalidArgumentException $e) {
+            throw new InvalidArgumentException("{$employee->full_name} is paid {$percent}% in {$splitCurrency}: ".$e->getMessage());
+        }
+
+        return [
+            'currency' => $splitCurrency,
+            'percent' => $percent,
+            'rate' => $rate,
+            'tax_table' => $taxTable,
+            'tax_rate' => $taxRate,
+        ];
+    }
+
+    /**
+     * Divide the payslip between the two currencies by the split share. The
+     * local part is what remains after the foreign share, so the two always
+     * add back to the payslip exactly.
+     */
+    protected function apportion(array $split, array $totals): array
+    {
+        $share = $split['percent'] / 100;
+        $foreignBase = array_map(fn ($v) => round($v * $share, 2), $totals);
+        $local = [];
+        foreach ($totals as $key => $value) {
+            $local[$key] = round($value - $foreignBase[$key], 2);
+        }
+
+        return $split + [
+            'local' => $local,
+            'foreign_base' => $foreignBase,
+            'foreign' => array_map(fn ($v) => round($v * $split['rate'], 2), $foreignBase),
+        ];
+    }
+
+    /**
+     * The money account the split share in $currency is paid from: the one
+     * chosen for the run, else the company's first active cash or bank
+     * account in that currency.
+     */
+    protected function splitAccount(Company $company, string $currency, ?int $chosenId): Account
+    {
+        $account = $chosenId
+            ? Account::where('company_id', $company->id)->whereKey($chosenId)->first()
+            : Account::where('company_id', $company->id)->whereIn('subtype', Account::MONEY_SUBTYPES)
+                ->where('is_active', true)->where('currency', $currency)->orderBy('code')->first();
+
+        if (! $account) {
+            throw new InvalidArgumentException(
+                "There is no {$currency} cash or bank account to pay the {$currency} share of salaries from. "
+                ."Enable {$currency} under Settings → Currencies (its accounts are added automatically) or add one in the chart of accounts."
+            );
+        }
+        if (! in_array($account->subtype, Account::MONEY_SUBTYPES, true) || $account->effectiveCurrency() !== $currency) {
+            throw new InvalidArgumentException("{$account->name} is not a {$currency} cash or bank account, so it can't pay the {$currency} share of salaries.");
+        }
+
+        return $account;
+    }
+
+    /** Resolve and remember the paying account for every split currency in the run. */
+    protected function resolveSplitAccounts(PayrollRun $run, array $chosen = []): array
+    {
+        $currencies = $run->items()->get()->pluck('split.currency')->filter()->unique()->values();
+        $accounts = [];
+        foreach ($currencies as $currency) {
+            $accounts[$currency] = $this->splitAccount($run->company, $currency,
+                isset($chosen[$currency]) ? (int) $chosen[$currency] : (isset($run->split_accounts[$currency]) ? (int) $run->split_accounts[$currency] : null))->id;
+        }
+        $run->update(['split_accounts' => $accounts ?: null]);
+
+        return $accounts;
     }
 
     /** Create a draft run with a pay slip for every active employee. */
@@ -155,6 +273,7 @@ class PayrollService
             }
 
             $run->update(['compliance_warnings' => array_values(array_unique($warnings ?? []))]);
+            $this->resolveSplitAccounts($run, $data['split_accounts'] ?? []);
 
             return $this->refreshTotals($run);
         });
@@ -251,11 +370,53 @@ class PayrollService
                 $lines[] = ['account_id' => $accountId, 'debit' => 0, 'credit' => $amount];
             }
         }
-        $lines[] = ['account_id' => $run->money_account_id, 'debit' => 0, 'credit' => $net, 'memo' => 'Net pay'];
+        // Split pay: the foreign share of net pay leaves the foreign-currency
+        // account, and the foreign share of PAYE and AIDS levy is owed to ZIMRA
+        // in that currency. Both are carried at the pay-date rate.
+        $foreignLines = [];
+        $splitAccounts = $this->resolveSplitAccounts($run);
+        $baseTaxAccountId = $this->chart->taxAccountFor($company, $company->currency)->id;
+        $foreign = [];
+        foreach ($run->items as $item) {
+            if (empty($item->split)) {
+                continue;
+            }
+            $s = $item->split;
+            $key = $s['currency'].'|'.$s['rate'];
+            $foreign[$key] ??= ['currency' => $s['currency'], 'rate' => (float) $s['rate'], 'net_base' => 0, 'net' => 0, 'tax_base' => 0, 'tax' => 0];
+            $foreign[$key]['net_base'] += (float) $s['foreign_base']['net'];
+            $foreign[$key]['net'] += (float) $s['foreign']['net'];
+            $foreign[$key]['tax_base'] += (float) $s['foreign_base']['paye'] + (float) $s['foreign_base']['aids_levy'];
+            $foreign[$key]['tax'] += (float) $s['foreign']['paye'] + (float) $s['foreign']['aids_levy'];
+        }
+        foreach ($foreign as $f) {
+            $common = ['debit' => 0, 'currency' => $f['currency'], 'fx_rate' => $f['rate'], 'currency_debit' => 0];
+            if (round($f['net_base'], 2) > 0) {
+                $foreignLines[] = $common + ['account_id' => $splitAccounts[$f['currency']], 'credit' => round($f['net_base'], 2),
+                    'currency_credit' => round($f['net'], 2), 'memo' => "Net pay — {$f['currency']} share"];
+                $net = round($net - $f['net_base'], 2);
+            }
+            if (round($f['tax_base'], 2) > 0) {
+                $foreignLines[] = $common + ['account_id' => $this->chart->taxAccountFor($company, $f['currency'])->id, 'credit' => round($f['tax_base'], 2),
+                    'currency_credit' => round($f['tax'], 2), 'memo' => "PAYE and AIDS levy — {$f['currency']} share"];
+                $byAccount[$baseTaxAccountId] = round(($byAccount[$baseTaxAccountId] ?? 0) - $f['tax_base'], 2);
+            }
+        }
+        foreach ($lines as $i => $line) {
+            if ($line['account_id'] === $baseTaxAccountId && $line['credit'] > 0) {
+                $lines[$i]['credit'] = $byAccount[$baseTaxAccountId];
+            }
+        }
+        $lines = array_values(array_filter($lines, fn ($line) => $line['debit'] > 0 || $line['credit'] > 0));
 
-        // Stated rather than left to JournalService's default: the guard above
-        // has established that every leg is in the base currency at par.
+        if ($net > 0) {
+            $lines[] = ['account_id' => $run->money_account_id, 'debit' => 0, 'credit' => $net, 'memo' => 'Net pay'];
+        }
+
+        // Stated rather than left to JournalService's default: base-currency
+        // legs are at par; split legs already carry their own currency and rate.
         $lines = array_map(fn ($line) => $line + ['currency' => $company->currency, 'fx_rate' => 1], $lines);
+        $lines = array_merge($lines, $foreignLines);
 
         $entry = $this->journal->post(
             $company,
@@ -271,10 +432,9 @@ class PayrollService
     }
 
     /**
-     * Payroll is computed and posted in the company's base currency only —
-     * per-employee pay currencies and FX apportionment are not implemented.
-     * Paying net from a foreign-currency account would post the foreign amount
-     * as though it were base currency, so it is refused rather than converted.
+     * Payroll is computed in the company's base currency and the run's main
+     * account pays the base share. Split shares are paid from their own
+     * currency's account (see splitAccount()), so the main account must be base.
      */
     protected function assertPayableInBaseCurrency(Company $company, int $moneyAccountId): void
     {

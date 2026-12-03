@@ -12,12 +12,12 @@ class PayrollRemittanceController extends Controller
     {
         $this->guard($request, $payrollRun);
         return $this->csv("{$payrollRun->reference}-PAYE-P2.csv", ['Employee no', 'Employee', 'Tax number', 'Gross remuneration', 'Gross PAYE', 'AIDS levy', 'Total tax', 'Currency'],
-            $payrollRun->items->map(function ($item) {
-                $lines = collect($item->lines);
-                $paye = (float) ($lines->firstWhere('code', 'paye')['amount'] ?? 0);
-                $aids = (float) ($lines->firstWhere('code', 'aids_levy')['amount'] ?? 0);
-                return [$item->employee?->employee_no, $item->employee_name, $item->employee?->tax_number, $item->gross, $paye, $aids, round($paye + $aids, 2), $item->currency];
-            })->all());
+            // One row per currency an employee was paid in: a split payslip's
+            // PAYE is remitted partly in each currency.
+            $payrollRun->items->flatMap(fn ($item) => collect($item->portions())->map(fn ($p) => [
+                $item->employee?->employee_no, $item->employee_name, $item->employee?->tax_number,
+                $p['gross'], $p['paye'], $p['aids_levy'], round($p['paye'] + $p['aids_levy'], 2), $p['currency'],
+            ]))->all());
     }
 
     public function nssa(Request $request, PayrollRun $payrollRun): StreamedResponse

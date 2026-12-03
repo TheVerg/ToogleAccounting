@@ -59,20 +59,33 @@ class PayeP2Workspace implements ReturnWorkspace
         $items = $runs->flatMap->items;
         $exceptions = $this->exceptions($runs, $items);
 
-        $rows = $items->groupBy(fn ($item) => strtoupper($item->currency ?: $company->currency))
+        // Split payslips contribute one portion per currency they were paid in:
+        // PAYE is remitted in the currency the income was earned in. NSSA is
+        // not split, so it stays with the payslip's own (base) currency.
+        $portions = $items->flatMap(function ($item) use ($company) {
+            $own = strtoupper($item->currency ?: $company->currency);
+
+            return collect($item->portions())->map(fn ($p) => $p + [
+                'employee_id' => $item->employee_id,
+                'nssa_employee' => $p['currency'] === $own ? $this->sumLine(collect([$item]), 'nssa_employee') : 0.0,
+                'nssa_employer' => $p['currency'] === $own ? $this->sumLine(collect([$item]), 'nssa_employer') : 0.0,
+            ]);
+        });
+
+        $rows = $portions->groupBy('currency')
             ->map(function (Collection $group, string $currency) {
-                $paye = $this->sumLine($group, 'paye');
-                $aids = $this->sumLine($group, 'aids_levy');
+                $paye = round((float) $group->sum('paye'), 2);
+                $aids = round((float) $group->sum('aids_levy'), 2);
 
                 return [
                     'currency' => $currency,
-                    'employees' => $group->count(),
-                    'gross' => round((float) $group->sum(fn ($item) => (float) $item->gross), 2),
+                    'employees' => $group->pluck('employee_id')->unique()->count(),
+                    'gross' => round((float) $group->sum('gross'), 2),
                     'paye' => $paye,
                     'aids_levy' => $aids,
                     'total_tax' => round($paye + $aids, 2),
-                    'nssa_employee' => $this->sumLine($group, 'nssa_employee'),
-                    'nssa_employer' => $this->sumLine($group, 'nssa_employer'),
+                    'nssa_employee' => round((float) $group->sum('nssa_employee'), 2),
+                    'nssa_employer' => round((float) $group->sum('nssa_employer'), 2),
                 ];
             })->sortKeys()->values()->all();
 

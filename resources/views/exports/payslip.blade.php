@@ -144,5 +144,29 @@
             <td class="num">{{ number_format((float) $item->net, 2) }}</td>
         </tr>
     </table>
+
+    @if (! empty($item->split))
+        @php($split = $item->split)
+        <table class="summary" style="margin-top: 10px;">
+            <tr>
+                <td colspan="2"><strong>Paid in two currencies</strong> — {{ rtrim(rtrim(number_format((float) $split['percent'], 2), '0'), '.') }}% in {{ $split['currency'] }}
+                    at {{ rtrim(rtrim(number_format((float) $split['rate'], 6), '0'), '.') }} {{ $split['currency'] }} per {{ $item->currency }}.
+                    PAYE worked out on the {{ $split['tax_table'] }} tax table.</td>
+            </tr>
+            <tr>
+                <td>Net pay in {{ $item->currency }}</td>
+                <td class="num">{{ number_format((float) $split['local']['net'], 2) }}</td>
+            </tr>
+            <tr>
+                <td>Net pay in {{ $split['currency'] }}</td>
+                <td class="num">{{ number_format((float) $split['foreign']['net'], 2) }}</td>
+            </tr>
+            <tr>
+                <td>PAYE + AIDS levy in {{ $item->currency }} / {{ $split['currency'] }}</td>
+                <td class="num">{{ number_format((float) $split['local']['paye'] + (float) $split['local']['aids_levy'], 2) }}
+                    / {{ number_format((float) $split['foreign']['paye'] + (float) $split['foreign']['aids_levy'], 2) }}</td>
+            </tr>
+        </table>
+    @endif
 </body>
 </html>

@@ -207,6 +207,9 @@ class EmployeeController extends Controller
             'nssa_number' => ['nullable', 'string', 'max:60'],
             'nssa_registered' => ['boolean'],
             'pay_currency' => ['nullable', 'string', 'size:3'],
+            // Split pay: this share of the salary is paid in a second currency.
+            'split_currency' => ['nullable', 'string', 'size:3', Rule::in(\App\Models\Company::find($companyId)?->enabledCurrencyCodes() ?? [])],
+            'split_percent' => ['nullable', 'required_with:split_currency', 'numeric', 'gt:0', 'max:100'],
             'address' => ['nullable', 'string', 'max:255'],
             'contract_type' => ['required', Rule::in(Employee::CONTRACT_TYPES)],
             'payment_account_id' => ['nullable', 'integer', CompanyRules::moneyAccount($companyId)],

@@ -2,7 +2,7 @@
 import AppLayout from '@/Layouts/AppLayout.vue';
 import Modal from '@/Components/Modal.vue';
 import RowAction from '@/Components/RowAction.vue';
-import { Head, Link, router, useForm } from '@inertiajs/vue3';
+import { Head, Link, router, useForm, usePage } from '@inertiajs/vue3';
 import { computed, ref } from 'vue';
 import { can, money, fmtDate } from '@/lib/helpers';
 
@@ -66,8 +66,10 @@ const editForm = useForm({
     tax_number: props.employee.tax_number ?? '',
     nssa_number: props.employee.nssa_number ?? '',
     nssa_registered: props.employee.nssa_registered ?? false,
-    // pay_currency is intentionally not editable: payroll computes and posts in
-    // the company base currency only, so exposing it would promise nothing.
+    // The salary is in the base currency; a split pays a share of it in a
+    // second currency at the pay-date rate.
+    split_currency: props.employee.split_currency ?? '',
+    split_percent: props.employee.split_percent ?? '',
     address: props.employee.address ?? '',
     job_title: props.employee.job_title ?? '',
     department: props.employee.department ?? '',
@@ -78,6 +80,16 @@ const editForm = useForm({
     base_salary: props.employee.base_salary ?? '',
     is_active: props.employee.is_active ?? true,
     payment_account_id: props.employee.payment_account?.id ?? '',
+});
+
+const baseCurrency = computed(() => usePage().props.auth?.currentCompany?.currency ?? 'USD');
+const splitCurrencies = computed(() => (usePage().props.auth?.currentCompany?.currencies ?? [])
+    .map((c) => (typeof c === 'string' ? c : c.code)).filter((c) => c && c !== baseCurrency.value));
+const splitText = computed(() => {
+    const e = props.employee;
+    if (!e.split_currency || !Number(e.split_percent)) return null;
+    const pct = Number(e.split_percent);
+    return pct >= 100 ? `All in ${e.split_currency}` : `${100 - pct}% ${baseCurrency.value} · ${pct}% ${e.split_currency}`;
 });
 
 const openEdit = () => {
@@ -241,6 +253,10 @@ const calcLabel = (c) => (c.calc_type === 'fixed' ? money(c.amount) : `${c.amoun
                     <div class="flex justify-between py-2">
                         <dt class="text-slate-500">Base salary</dt>
                         <dd class="font-medium tabular-nums text-slate-800">{{ money(employee.base_salary) }}</dd>
+                    </div>
+                    <div v-if="splitText" class="flex justify-between py-2">
+                        <dt class="text-slate-500">Paid in</dt>
+                        <dd class="text-slate-800">{{ splitText }}</dd>
                     </div>
                     <div class="flex justify-between py-2">
                         <dt class="text-slate-500">Status</dt>
@@ -502,6 +518,29 @@ const calcLabel = (c) => (c.calc_type === 'fixed' ? money(c.amount) : `${c.amoun
                         <label class="mb-1 block text-sm text-gray-600">Base salary</label>
                         <input v-model="editForm.base_salary" type="number" step="0.01" min="0" class="w-full rounded-md border-gray-300 text-sm" required />
                         <p v-if="editForm.errors.base_salary" class="mt-1 text-xs text-red-600">{{ editForm.errors.base_salary }}</p>
+                    </div>
+                    <div v-if="splitCurrencies.length" class="sm:col-span-2 rounded-md border border-slate-200 bg-slate-50 p-3">
+                        <p class="mb-2 text-sm font-medium text-slate-700">Split pay <span class="font-normal text-slate-500">— pay part of the salary in another currency</span></p>
+                        <div class="grid gap-3 sm:grid-cols-2">
+                            <div>
+                                <label class="mb-1 block text-sm text-gray-600">Second currency</label>
+                                <select v-model="editForm.split_currency" class="w-full rounded-md border-gray-300 text-sm" @change="!editForm.split_currency && (editForm.split_percent = '')">
+                                    <option value="">None — all in {{ baseCurrency }}</option>
+                                    <option v-for="c in splitCurrencies" :key="c" :value="c">{{ c }}</option>
+                                </select>
+                                <p v-if="editForm.errors.split_currency" class="mt-1 text-xs text-red-600">{{ editForm.errors.split_currency }}</p>
+                            </div>
+                            <div>
+                                <label class="mb-1 block text-sm text-gray-600">Share paid in {{ editForm.split_currency || 'it' }} (%)</label>
+                                <input v-model="editForm.split_percent" type="number" min="0.01" max="100" step="0.01" :disabled="!editForm.split_currency" class="w-full rounded-md border-gray-300 text-sm disabled:bg-slate-100" />
+                                <p v-if="editForm.errors.split_percent" class="mt-1 text-xs text-red-600">{{ editForm.errors.split_percent }}</p>
+                            </div>
+                        </div>
+                        <p class="mt-2 text-xs text-slate-500">
+                            The salary stays in {{ baseCurrency }}. On each payroll the share is converted at the pay-date exchange rate and paid
+                            from your {{ editForm.split_currency || 'second-currency' }} account. If either currency is USD, PAYE is worked out on
+                            the whole salary with the USD tax table (ZIMRA rule) and split in the same proportion.
+                        </p>
                     </div>
                     <div>
                         <label class="mb-1 block text-sm text-gray-600">Start date</label>

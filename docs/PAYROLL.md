@@ -46,14 +46,39 @@ journal lines state their currency and rate explicitly. `employees.pay_currency`
 is therefore not exposed in the UI, and `payroll_runs.exchange_rate` stays at 1 —
 both columns are reserved for the mixed-currency work below.
 
+**Split-currency pay (2026-12-03).** An employee can be paid a share of their
+salary in a second currency (`employees.split_currency` + `split_percent`, edited
+on the employee page; only the company's enabled currencies are offered). The
+salary stays in base currency. On each run:
+
+1. The share's rate is the pay-date rate (`ExchangeRateService::rateFor`); with no
+   rate the run is refused, naming the employee.
+2. If either currency is USD, the **whole** salary is converted to USD, taxed on
+   the USD table, and the results converted back — ZIMRA: *"for salaries with both
+   local and USD currency components use the USD tax tables"*. Otherwise the base
+   table is used.
+3. Net pay, PAYE and AIDS levy are divided by the share (`payroll_items.split`
+   holds `local`, `foreign_base` and `foreign` figures; local = total − foreign
+   share, so the parts always add back exactly). NSSA is not divided.
+4. Posting credits the foreign share of net pay to that currency's cash/bank
+   account (`payroll_runs.split_accounts`, default: the company's first active
+   account in the currency) and the foreign share of PAYE + levy to that
+   currency's "Tax Payable — XXX" account, both with `currency`, `fx_rate` and
+   `currency_credit` set. The base parts post as before.
+5. The PAYE P2 working papers, the P2 CSV and the payslip show each currency's
+   portion (`PayrollItem::portions()`).
+
+ZIMRA states which table to use but not how to apportion the tax or which rate
+applies; proportional apportionment at the pay-date rate is our method and
+**should be confirmed by the client's accountant** before relying on it.
+
 The rates table also carries the **corporate income tax rate** (code
 `corporate_tax`, in the `rate` column for codes with no employee/employer split),
 which the QPD estimator reads under the same approval gate — see
 [COMPLIANCE.md](COMPLIANCE.md).
 
 Still outstanding: independently verified current ZIMRA/NSSA production rates,
-mixed-currency salary apportionment (per-employee pay currency, FX-aware
-posting), remaining tax credits and allowable deductions (medical aid, approved
+NSSA on split salaries (charged in base currency only), remaining tax credits and allowable deductions (medical aid, approved
 pension contributions, elderly/disability credits), ZIMDEF/NEC rule
 configuration, and direct TaRMS/NSSA submission (not attempted).
 

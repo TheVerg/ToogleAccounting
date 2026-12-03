@@ -43,6 +43,10 @@ class PayrollController extends Controller
             'pay_date' => ['required', 'date'],
             'money_account_id' => ['required', 'integer', CompanyRules::moneyAccount($companyId)],
             'notes' => ['nullable', 'string'],
+            // Optional: the account paying each split currency's share, keyed
+            // by currency. Defaults to the company's account in that currency.
+            'split_accounts' => ['nullable', 'array'],
+            'split_accounts.*' => ['integer', CompanyRules::moneyAccount($companyId)],
         ]);
 
         try {
@@ -62,6 +66,9 @@ class PayrollController extends Controller
         return Inertia::render('Payroll/Show', [
             'run' => $payrollRun->load(['items', 'moneyAccount:id,code,name', 'approver:id,name']),
             'canApprove' => $request->user()->can('payroll.manage'),
+            'splitAccounts' => collect($payrollRun->split_accounts ?? [])->map(
+                fn ($id, $currency) => (Account::whereKey($id)->first(['id', 'code', 'name'])?->only(['id', 'code', 'name']) ?? []) + ['currency' => $currency]
+            )->values(),
         ]);
     }
 
