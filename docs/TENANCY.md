@@ -62,3 +62,15 @@ named after the first holding company.
   artisan/DB. Add a support back-office if/when needed.
 - FDMS fiscalisation credentials (next feature) should hang off the tenant or
   company, never global config.
+
+## Platform admins and the platform organisation (2026-12-03)
+
+- The tenant filter now **fails closed**: a signed-in user without a tenant sees only rows
+  without a tenant, never every organisation's. (Previously a tenant-less user — including
+  admin@toggle.com — saw and could switch into every organisation's companies.)
+- The platform team works in its own organisation, `tenants.is_platform = true`
+  ("Toggle (platform)", `Tenant::platform()`). Migration `2026_12_03_130000` moved existing
+  tenant-less users and companies into it; the seeder puts admin@toggle.com and HOLD there.
+- `is_platform_admin` gives access to the platform screens only (businesses, support
+  queries, the shared currency list), which drop the scope explicitly with
+  `withoutGlobalScope('tenant')`. It never gives access to a client's books.

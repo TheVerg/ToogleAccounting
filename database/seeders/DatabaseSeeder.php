@@ -4,6 +4,7 @@ namespace Database\Seeders;
 
 use App\Models\Company;
 use App\Models\TaxRate;
+use App\Models\Tenant;
 use App\Models\User;
 use App\Services\ChartOfAccountsService;
 use Illuminate\Database\Seeder;
@@ -19,8 +20,12 @@ class DatabaseSeeder extends Seeder
 
         $chart = app(ChartOfAccountsService::class);
 
+        // The platform team works in its own organisation, like any client;
+        // being a platform admin never shows other organisations' books.
+        $platform = Tenant::platform();
+
         $holding = Company::updateOrCreate(
-            ['code' => 'HOLD'],
+            ['tenant_id' => $platform->id, 'code' => 'HOLD'],
             ['name' => 'Horizon Equity Group', 'type' => 'holding', 'currency' => 'USD'],
         );
 
@@ -56,7 +61,8 @@ class DatabaseSeeder extends Seeder
             ?? User::whereIn('email', ['admin@horizon-equity.com', 'admin@holdco.test'])->first();
 
         if ($admin) {
-            $admin->forceFill(['email' => $adminEmail, 'is_platform_admin' => true])->save();
+            $admin->forceFill(['email' => $adminEmail, 'is_platform_admin' => true,
+                'tenant_id' => $admin->tenant_id ?? $platform->id])->save();
         } else {
             $initialPassword = config('auth.bootstrap_admin_password');
             if (! $initialPassword) {
@@ -69,7 +75,7 @@ class DatabaseSeeder extends Seeder
                 'must_change_password' => true,
                 'current_company_id' => $holding->id,
             ]);
-            $admin->forceFill(['is_platform_admin' => true])->save();
+            $admin->forceFill(['is_platform_admin' => true, 'tenant_id' => $platform->id])->save();
         }
         setPermissionsTeamId($holding->id);
         $admin->unsetRelation('roles')->syncRoles(['system-admin']);

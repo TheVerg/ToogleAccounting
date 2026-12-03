@@ -14,18 +14,23 @@ use Illuminate\Support\Facades\Auth;
  * isolation is enforced at the query layer, not per controller.
  *
  * Unauthenticated contexts (login, password reset, console commands,
- * seeders) see no filter; a user without a tenant (legacy/tests) also
- * sees no filter.
+ * seeders) see no filter. A signed-in user always gets one and it fails
+ * closed: a user without a tenant sees only rows that have no tenant,
+ * never every organisation's. Platform screens that must look across
+ * organisations (support queries, the businesses list) drop the scope
+ * explicitly with withoutGlobalScope('tenant').
  */
 trait BelongsToTenant
 {
     public static function bootBelongsToTenant(): void
     {
         static::addGlobalScope('tenant', function (Builder $query) {
-            $tenantId = Auth::hasUser() ? Auth::user()->tenant_id : null;
-            if ($tenantId !== null) {
-                $query->where($query->getModel()->qualifyColumn('tenant_id'), $tenantId);
+            if (! Auth::hasUser()) {
+                return;
             }
+            $tenantId = Auth::user()->tenant_id;
+            $column = $query->getModel()->qualifyColumn('tenant_id');
+            $tenantId === null ? $query->whereNull($column) : $query->where($column, $tenantId);
         });
 
         static::creating(function (Model $model) {
