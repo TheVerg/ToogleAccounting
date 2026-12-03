@@ -51,7 +51,9 @@ return [
         'production_qr_url' => env('FDMS_PRODUCTION_QR_URL', 'https://fdms.zimra.co.zw'),
         // Must match what was sent at registration byte-for-byte
         // (FDMS returns 403 otherwise).
-        'model_name' => env('FDMS_MODEL_NAME', 'Server'),
+        // "Virtual Server" is the model ZIMRA's portal lists for direct
+        // server-to-server integrations (confirmed on the test environment).
+        'model_name' => env('FDMS_MODEL_NAME', 'Virtual Server'),
         'model_version' => env('FDMS_MODEL_VERSION', 'v1'),
         // HS code fallback when neither the line nor the income category has one.
         'default_hs_code' => env('FDMS_DEFAULT_HS_CODE', '99001000'),

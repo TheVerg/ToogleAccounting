@@ -1,7 +1,8 @@
 # ZIMRA Fiscalisation (FDMS Integration)
 
-Status: **built — Packages 0–5 implemented** (2026-07-24); pending sandbox
-validation against a real ZIMRA test device (see "Remaining human tasks" below)
+Status: **built — Packages 0–5 implemented** (2026-07-24); **validated against
+the ZIMRA FDMS test environment on 2026-12-03** (see "Sandbox validation" below).
+Not yet run end-to-end on the production server.
 Depends on: **multi-currency Phase A** (built) — see [MULTICURRENCY.md](MULTICURRENCY.md)
 
 ## Implementation notes (what shipped)
@@ -48,14 +49,43 @@ Depends on: **multi-currency Phase A** (built) — see [MULTICURRENCY.md](MULTIC
 
 ## Remaining human tasks (before production)
 
-1. Register a **test device** on the FDMS test portal and run the full flow
-   against the sandbox — signature acceptance (RCPT020) is the key check.
-2. Cross-check payloads against the official **Fiscal Device Gateway API v7.2**
-   spec (the implementation was built from ZIMRA's swagger-generated reference
-   code, not the PDF itself).
-3. Set real ZIMRA tax IDs on tax rates (Master Data → Tax Rates) and HS codes
-   on income categories.
-4. Run a queue worker in production (`php artisan queue:work`).
+1. ~~Register a test device and run the full flow against the sandbox~~ — done
+   2026-12-03, see "Sandbox validation".
+2. Repeat the run once on the production server (Docker) with a second test
+   device, in a separate test company.
+3. Cross-check payloads against the official **Fiscal Device Gateway API v7.2**
+   PDF (the implementation was built from ZIMRA's swagger-generated reference
+   code; the sandbox accepted it, so this is now a completeness check).
+4. Set real ZIMRA tax IDs on tax rates (Master Data → Tax Rates) and HS codes
+   on income categories. Fresh installs seed `VAT 15.5%` (517), `Zero rated 0%`
+   (2) and `Exempt` (1).
+5. Run a queue worker in production (the Docker stack's `queue` service).
+6. Test a single invoice mixing VAT and exempt lines (per-line tax groups),
+   which the sandbox run did not cover.
+
+## Sandbox validation (2026-12-03)
+
+Run against `fdmsapitest.zimra.co.zw` with test device 40492 (model
+`Virtual Server` / `v1`, integrator "Self (Server to Server)"), created on the
+test portal `https://fdmsops.zimra.co.zw/fdms-public/add-device`. That portal
+also offers Get Activation Details, Reset Device Activation and Close Fiscal Day.
+
+| Check | Result |
+|---|---|
+| RegisterDevice + GetConfig | accepted; certificate valid 6 months |
+| USD invoice, 15.5% VAT (signature, RCPT020) | accepted, no validation errors |
+| Exempt, zero-rated, ZWG two-line invoices (chained hashes) | accepted |
+| Credit note | accepted |
+| Invoices queued while the worker was down | submitted in order once it restarted |
+| CloseDay | `FiscalDayClosed`, reconciliation `Auto` |
+| Next receipt | day 2 auto-opened, counter reset to 1, global number continued |
+
+Tax IDs returned by GetConfig: **Exempt = 1** (no percent), **Zero rated 0% = 2**,
+**Non-VAT Withholding Tax 5% = 514**, **Standard rated 15.5% = 517**
+(valid from 2025-12-15).
+
+The device model name sent in headers must equal the portal's model exactly;
+the default is now `Virtual Server` (`FDMS_MODEL_NAME`).
 
 ## Why
 
@@ -97,7 +127,8 @@ one system, one bill.
 
 ## API surface (Fiscal Device Gateway API, v7.2 at time of writing)
 
-REST/JSON. Required headers include `DeviceModelName`, `DeviceModelVersionNo`.
+REST/JSON. Required headers include `DeviceModelName`, `DeviceModelVersion`
+(older PDF revisions call it `DeviceModelVersionNo`; the test API accepted `DeviceModelVersion`).
 Methods: `verifyTaxpayerInformation`, `registerDevice`, `issueCertificate` /
 `renewCertificate`, `getConfig`, `getStatus`, `ping`, `openDay`, `submitReceipt`,
 `closeDay` (async), `submitFile` (async, offline batch).
@@ -112,14 +143,15 @@ Receipt essentials: `receiptType` (FISCALINVOICE | CREDITNOTE | DEBITNOTE),
 (name, HS code, qty, unit price, tax), `receiptPayments` (must sum to total),
 `previousReceiptHash`, device signature; response carries `serverSignature` + QR URL.
 
-2026 reference tax IDs (⚠ verify against current spec before coding):
-standard VAT 15.5% = 515, withholding 5% = 514, zero-rated = 2, exempt = 3.
+Tax IDs confirmed from the test environment's GetConfig (2026-12-03):
+standard VAT 15.5% = **517**, withholding 5% = 514, zero-rated = 2, exempt = **1**.
+(An earlier draft of this document said 515 and 3; those were wrong.)
 
 ## ZIMRA-side checklist (human tasks, not code)
 
 1. Download the official **Fiscal Device Gateway API v7.2** spec from zimra.co.zw —
    build against the real document; signature string format must match byte-for-byte.
-2. Register a **test device** (Device ID + Activation Key) on the FDMS test portal.
+2. ~~Register a **test device** (Device ID + Activation Key) on the FDMS test portal.~~ Done.
 3. Confirm with ZIMRA whether third-party software vendors need formal
    approval/listing (public guidance is thin; being listed would be a selling point).
 4. Per production client (later): client registers for fiscalisation with ZIMRA,

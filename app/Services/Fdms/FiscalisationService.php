@@ -128,7 +128,9 @@ class FiscalisationService
             }
 
             $qrBase = $device->config['qrUrl'] ?? $this->client->qrBaseUrl($device->environment);
-            $receiptDate = now(config('services.fdms.timezone'));
+            // The QR must carry the signed receiptDate, not a second clock read
+            // (which could fall on the next day for a receipt issued at midnight).
+            $receiptDate = \Illuminate\Support\Carbon::createFromFormat('Y-m-d\TH:i:s', $date, config('services.fdms.timezone'));
 
             $model = FiscalReceipt::create([
                 'fiscal_device_id' => $device->id,

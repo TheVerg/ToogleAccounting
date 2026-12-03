@@ -26,6 +26,22 @@ class DatabaseSeeder extends Seeder
 
         $chart->seedDefaultChart($holding);
 
+        // Current Zimbabwe rates with the tax IDs ZIMRA's FDMS returns in
+        // GetConfig (confirmed against the FDMS test environment, 2026-12-03).
+        TaxRate::firstOrCreate(
+            ['company_id' => null, 'name' => 'VAT 15.5%'],
+            ['rate' => 15.5, 'is_active' => true, 'zimra_tax_id' => 517],
+        );
+        TaxRate::firstOrCreate(
+            ['company_id' => null, 'name' => 'Zero rated 0%'],
+            ['rate' => 0.0, 'is_active' => true, 'zimra_tax_id' => 2],
+        );
+        TaxRate::firstOrCreate(
+            ['company_id' => null, 'name' => 'Exempt'],
+            ['rate' => 0.0, 'is_active' => true, 'zimra_tax_id' => 1],
+        );
+        // Pre-2026 rate, kept for history and the demo dataset (its
+        // reconciled figures are computed at 15%). Not a ZIMRA tax.
         TaxRate::firstOrCreate(
             ['company_id' => null, 'name' => 'VAT 15%'],
             ['rate' => 15.0, 'is_active' => true],
