@@ -297,10 +297,51 @@ class CurrencyViewStatementsTest extends TestCase
         $this->mixedCurrencyYear();
 
         $this->actingAs($this->user)->post('/statements/register', [
-            'type' => 'cash-flow', 'scope' => 'current', 'layout' => 'by_currency', 'to' => '2026-12-31',
+            'type' => 'balance-sheet', 'scope' => 'current', 'layout' => 'by_currency', 'to' => '2026-12-31',
         ])->assertSessionHasErrors('layout');
         $this->actingAs($this->user)->post('/statements/register', [
             'type' => 'profit-loss', 'scope' => 'current', 'layout' => 'by_currency', 'currency' => 'ZWG', 'to' => '2026-12-31',
         ])->assertSessionHasErrors('layout');
+    }
+
+    public function test_a_side_by_side_trial_balance_has_a_debit_credit_pair_per_currency(): void
+    {
+        $this->mixedCurrencyYear();
+
+        $this->actingAs($this->user)->post('/statements/register', [
+            'type' => 'trial-balance', 'scope' => 'current', 'layout' => 'by_currency',
+            'from' => '2026-01-01', 'to' => '2026-12-31',
+        ])->assertSessionHasNoErrors();
+
+        $statement = FinancialStatement::latest('id')->firstOrFail();
+        $this->assertSame(['USD Dr', 'USD Cr', 'ZWG Dr', 'ZWG Cr', 'Total (USD) Dr', 'Total (USD) Cr'], $statement->columns);
+
+        $lines = collect($statement->lines);
+        // The ZWG bank: ZWG 27,000 in its own books, USD 900 at the payment-date rate.
+        $this->assertEquals(['', '', 27000, '', 900, ''], $lines->firstWhere('code', '1011')['values']);
+        // Sales: USD 500 and ZWG 27,000 in their own columns, USD 1,500 officially.
+        $this->assertEquals(['', 500, '', 27000, '', 1500], $lines->firstWhere('code', '4000')['values']);
+        // The realised FX loss only exists in the base.
+        $this->assertEquals(['', '', '', '', 100, ''], $lines->firstWhere('code', '5960')['values']);
+        // Every currency balances on its own, and so does the official total.
+        $this->assertEquals([500, 500, 27000, 27000, 1500, 1500], $lines->firstWhere('name', 'TOTAL')['values']);
+        $this->assertEquals([0, '', 0, '', 0, ''], $lines->firstWhere('line_type', 'check')['values']);
+    }
+
+    public function test_the_side_by_side_trial_balance_total_equals_the_official_trial_balance(): void
+    {
+        $this->mixedCurrencyYear();
+        $reports = app(ReportService::class);
+        $ids = [$this->company->id];
+
+        $byCurrency = $reports->trialBalanceByCurrency($ids, null, '2026-12-31', $this->company);
+        $official = $reports->trialBalance($ids, null, '2026-12-31');
+
+        $this->assertSame($official['total_debit'], $byCurrency['totals']['total']['debit']);
+        $this->assertSame($official['total_credit'], $byCurrency['totals']['total']['credit']);
+        foreach ($official['rows'] as $row) {
+            $match = collect($byCurrency['rows'])->firstWhere('code', $row['code']);
+            $this->assertEquals(['debit' => $row['debit'], 'credit' => $row['credit']], $match['amounts']['total'], $row['code']);
+        }
     }
 }

@@ -18,7 +18,7 @@ class StatementSnapshotService
     public const CURRENCY_VIEW_TYPES = ['trial-balance', 'profit-loss', 'balance-sheet'];
 
     /** Statement types that can be laid out with a column per currency. */
-    public const BY_CURRENCY_TYPES = ['profit-loss'];
+    public const BY_CURRENCY_TYPES = ['trial-balance', 'profit-loss'];
 
     /** Appended to the scope label of a side-by-side statement; the viewer keys off it. */
     public const BY_CURRENCY_LABEL = 'by currency (side by side)';
@@ -54,7 +54,29 @@ class StatementSnapshotService
     {
         return match ($type) {
             'profit-loss' => $this->profitLossByCurrency($companyIds, $from, $to, $company),
+            'trial-balance' => $this->trialBalanceByCurrency($companyIds, $from, $to, $company),
         };
+    }
+
+    protected function trialBalanceByCurrency(array $ids, ?string $from, string $to, Company $company): array
+    {
+        $r = $this->reports->trialBalanceByCurrency($ids, $from, $to, $company);
+        $keys = [...$r['currencies'], 'total'];
+        $pairs = fn (array $amounts, bool $blankZero = true) => collect($keys)->flatMap(fn ($k) => array_map(
+            fn ($v) => $blankZero && abs($v) < 0.005 ? '' : $v,
+            [$amounts[$k]['debit'], $amounts[$k]['credit']],
+        ))->all();
+
+        $lines = array_map(fn ($row) => $this->line($row['code'], $row['name'], $pairs($row['amounts']), 0, 'account'), $r['rows']);
+        $lines[] = $this->line('', 'TOTAL', $pairs($r['totals'], false), 0, 'total');
+        $lines[] = $this->line('', 'BALANCE CHECK', collect($keys)->flatMap(fn ($k) => [
+            round($r['totals'][$k]['debit'] - $r['totals'][$k]['credit'], 2), '',
+        ])->all(), 0, 'check');
+
+        $columns = collect([...$r['currencies'], 'Total ('.$r['base'].')'])
+            ->flatMap(fn ($c) => ["{$c} Dr", "{$c} Cr"])->all();
+
+        return ['columns' => $columns, 'lines' => $lines];
     }
 
     protected function profitLossByCurrency(array $ids, ?string $from, string $to, Company $company): array

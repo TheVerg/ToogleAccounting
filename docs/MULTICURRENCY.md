@@ -166,5 +166,10 @@ Generating a Profit & Loss offers "Side by side — a column per currency, plus 
 Each currency column is that currency's own books, unconverted; the last column, "Total (BASE)", is
 exactly the official P&L. Currency columns do not add across, and exchange gains/losses appear only
 in the total column. It is saved, approved and exported (PDF landscape when more than three columns,
-CSV) like any other statement; the scope label ends "by currency (side by side)". Next: trial balance,
-a currency exposure report, and a currency view of the cash flow.
+CSV) like any other statement; the scope label ends "by currency (side by side)".
+
+The trial balance has the same layout with a debit/credit pair per currency ("USD Dr", "USD Cr", …,
+"Total (USD) Dr/Cr"); each currency balances on its own (with its "Currency conversions (net)" line
+where money moved between currencies) and the total pair equals the official trial balance. Balance
+check rows pass only if every column is zero. Next: a currency exposure report, and a currency view of
+the cash flow.

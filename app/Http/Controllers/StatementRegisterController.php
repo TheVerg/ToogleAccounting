@@ -97,7 +97,7 @@ class StatementRegisterController extends ReportController
         $byCurrency = ($data['layout'] ?? 'official') === 'by_currency';
         if ($byCurrency) {
             if (! in_array($data['type'], StatementSnapshotService::BY_CURRENCY_TYPES, true)) {
-                return back()->withErrors(['layout' => 'Only the profit & loss can be laid out by currency so far.']);
+                return back()->withErrors(['layout' => 'Only the trial balance and profit & loss can be laid out by currency so far.']);
             }
             if ($currency) {
                 return back()->withErrors(['layout' => 'Choose either one currency or the side-by-side layout, not both.']);

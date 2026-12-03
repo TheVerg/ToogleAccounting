@@ -18,17 +18,6 @@ const toggle = (index) => {
 const endsSection = (line, headerDepth) =>
     line.depth <= headerDepth && ['section_header', 'subtotal', 'total'].includes(line.line_type);
 
-const firstNumber = (values) => {
-    const value = [...(values ?? [])].reverse().find((v) => v !== '' && v !== null && v !== undefined);
-
-    if (typeof value === 'number') {
-        return value;
-    }
-
-    const parsed = Number(value);
-    return Number.isNaN(parsed) ? null : parsed;
-};
-
 const addCheck = (lines, name, values) => {
     if (!lines.some((line) => line.name === name)) {
         lines.unshift({
@@ -169,10 +158,15 @@ const rowClass = (line) => {
 
 const isCheckLine = (line) => line.line_type === 'check' || line.name?.includes('CHECK');
 
+// Every numeric value must be zero: a side-by-side statement has a check
+// per currency column, and any one of them failing is a failure.
 const isCheckBalanced = (line) => {
-    const value = firstNumber(line.values);
+    const numbers = (line.values ?? [])
+        .filter((v) => v !== '' && v !== null && v !== undefined)
+        .map(Number)
+        .filter((v) => !Number.isNaN(v));
 
-    return value !== null && Math.abs(value) < 0.01;
+    return numbers.length > 0 && numbers.every((v) => Math.abs(v) < 0.01);
 };
 
 // Currency views: a single-currency statement reads in that currency; a
@@ -181,7 +175,7 @@ const columnCurrency = (index) => {
     const label = props.statement?.scope_label ?? '';
     if (label.includes('by currency')) {
         const col = props.statement.columns?.[index] ?? '';
-        return col.match(/^([A-Z]{3})$/)?.[1] ?? col.match(/\(([A-Z]{3})\)/)?.[1];
+        return col.match(/^([A-Z]{3})(?: Dr| Cr)?$/)?.[1] ?? col.match(/\(([A-Z]{3})\)/)?.[1];
     }
     return label.match(/— ([A-Z]{3}) transactions only/)?.[1];
 };

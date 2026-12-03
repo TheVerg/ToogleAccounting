@@ -172,6 +172,51 @@ class ReportService
     }
 
     /**
+     * The trial balance side by side: a debit/credit pair per transaction
+     * currency (its own books, unconverted) and the official pair in the
+     * base currency. Each currency balances on its own thanks to its
+     * "Currency conversions (net)" line; exchange-difference accounts exist
+     * only in the base pair.
+     *
+     * @return array{currencies: string[], base: string, rows: array, totals: array}
+     *         rows: [{code, name, type, amounts: {COL: {debit, credit}}}], COL = currency code or 'total'
+     */
+    public function trialBalanceByCurrency(array $companyIds, ?string $from, ?string $to, Company $baseCompany): array
+    {
+        $columns = ['total' => $this->trialBalance($companyIds, $from, $to)];
+        foreach ($this->lineCurrencies($companyIds) as $currency) {
+            $view = $this->trialBalance($companyIds, $from, $to, $currency);
+            if ($view['rows']->isNotEmpty()) {
+                $columns[$currency] = $view;
+            }
+        }
+        $currencies = array_values(array_diff(array_keys($columns), ['total']));
+        $keys = [...$currencies, 'total'];
+        $empty = array_fill_keys($keys, ['debit' => 0.0, 'credit' => 0.0]);
+
+        $rows = [];
+        foreach ($columns as $column => $tb) {
+            foreach ($tb['rows'] as $row) {
+                // The conversions line has no account code; '~' sorts it last.
+                $key = $row['code'] !== '' ? $row['code'] : '~'.$row['name'];
+                $rows[$key] ??= ['code' => $row['code'], 'name' => $row['name'], 'type' => $row['type'], 'amounts' => $empty];
+                $rows[$key]['amounts'][$column] = ['debit' => (float) $row['debit'], 'credit' => (float) $row['credit']];
+            }
+        }
+        ksort($rows, SORT_STRING);
+
+        $totals = [];
+        foreach ($keys as $k) {
+            $totals[$k] = [
+                'debit' => round(collect($rows)->sum(fn ($r) => $r['amounts'][$k]['debit']), 2),
+                'credit' => round(collect($rows)->sum(fn ($r) => $r['amounts'][$k]['credit']), 2),
+            ];
+        }
+
+        return ['currencies' => $currencies, 'base' => $baseCompany->currency, 'rows' => array_values($rows), 'totals' => $totals];
+    }
+
+    /**
      * The P&L side by side: one column per transaction currency, each in its
      * own currency and unconverted, plus the official total in the base
      * currency. The currency columns do not add up to the total — they are
