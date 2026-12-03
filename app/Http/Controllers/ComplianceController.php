@@ -8,47 +8,48 @@ use App\Models\ComplianceDeadline;
 use App\Models\ComplianceReturn;
 use App\Models\ComplianceTask;
 use App\Services\Compliance\ComplianceReturnTypeRegistry;
+use Barryvdh\DomPDF\Facade\Pdf;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Inertia\Inertia;
 use Inertia\Response;
+use Symfony\Component\HttpFoundation\Response as HttpResponse;
 
 class ComplianceController extends Controller
 {
-    public function index(Request $request, ComplianceReturnTypeRegistry $registry): Response
+    /**
+     * The returns register: every return the company has prepared, newest
+     * period first, plus live working papers for any period, the calendar and
+     * client tasks. A single return opens on its own page (show).
+     */
+    public function index(Request $request, ComplianceReturnTypeRegistry $registry): Response|RedirectResponse
     {
+        // Old links pointed at /compliance?return_id=N.
+        if ($request->filled('return_id')) {
+            return redirect()->route('compliance.returns.show', (int) $request->input('return_id'));
+        }
+
         $company = $request->user()->currentCompany;
         $filters = $request->validate([
             'from' => ['nullable', 'date'], 'to' => ['nullable', 'date', 'after_or_equal:from'],
-            'return_id' => ['nullable', 'integer'],
+            'tab' => ['nullable', Rule::in(['returns', 'working', 'exceptions', 'calendar', 'tasks'])],
         ]);
         $from = $filters['from'] ?? now()->startOfMonth()->toDateString();
         $to = $filters['to'] ?? now()->endOfMonth()->toDateString();
-        $selected = isset($filters['return_id'])
-            ? ComplianceReturn::where('company_id', $company->id)->with(['adjustments', 'events.user', 'attachments'])->findOrFail($filters['return_id'])
-            : null;
-        if ($selected) {
-            $from = $selected->period_from->toDateString();
-            $to = $selected->period_to->toDateString();
-        }
-
-        // A selected return uses its own type's builder; the unselected "live
-        // working papers" view falls back to VAT.
-        $builder = $selected && $registry->has($selected->return_type)
-            ? $registry->for($selected->return_type)
-            : $registry->default();
 
         return Inertia::render('Compliance/Index', [
-            'filters' => compact('from', 'to'),
-            'workspace' => $selected && ! in_array($selected->status, ['draft'], true) && $selected->snapshot
-                ? $selected->snapshot
-                : $builder->build($company, $from, $to, $selected),
-            'returns' => ComplianceReturn::where('company_id', $company->id)->latest('period_to')->latest('id')->get(),
-            'selectedReturn' => $selected,
+            'filters' => compact('from', 'to') + ['tab' => $filters['tab'] ?? 'returns'],
+            // Live VAT working papers for any period, without creating a return.
+            'workspace' => $registry->default()->build($company, $from, $to),
+            'returns' => ComplianceReturn::where('company_id', $company->id)
+                ->with(['preparer:id,name', 'approver:id,name'])
+                ->orderByDesc('period_to')->orderByDesc('amendment_no')->orderByDesc('id')->get()
+                ->map(fn (ComplianceReturn $r) => $this->listRow($r)),
             'deadlines' => ComplianceDeadline::where('company_id', $company->id)
                 ->with('assignee:id,name')->orderBy('due_date')->get(),
             'tasks' => ComplianceTask::where('company_id', $company->id)->with('assignee:id,name')->latest()->get(),
@@ -56,6 +57,87 @@ class ComplianceController extends Controller
             'returnTypes' => $registry->keys(),
             'deadlineTypes' => ComplianceDeadline::TYPES,
         ]);
+    }
+
+    /** One return: its working papers, exceptions, adjustments and history. */
+    public function show(Request $request, ComplianceReturn $complianceReturn, ComplianceReturnTypeRegistry $registry): Response
+    {
+        $this->authorizeReturn($request, $complianceReturn);
+        $return = $complianceReturn->load([
+            'adjustments', 'events.user:id,name', 'attachments',
+            'preparer:id,name', 'reviewer:id,name', 'approver:id,name', 'filer:id,name',
+        ]);
+        $company = $request->user()->currentCompany;
+
+        // The same type/period/instalment across the original and its amendments.
+        $versions = ComplianceReturn::where('company_id', $return->company_id)
+            ->where('return_type', $return->return_type)
+            ->whereDate('period_from', $return->period_from)
+            ->whereDate('period_to', $return->period_to)
+            ->where('instalment', $return->instalment)
+            ->orderBy('amendment_no')->get(['id', 'amendment_no', 'status', 'filed_at', 'filing_reference']);
+
+        return Inertia::render('Compliance/Return', [
+            'complianceReturn' => $this->listRow($return) + [
+                'notes' => $return->notes,
+                'prepared_at' => $return->prepared_at, 'reviewed_at' => $return->reviewed_at,
+                'approved_at' => $return->approved_at, 'filed_at' => $return->filed_at,
+                'reviewed_by_name' => $return->reviewer?->name, 'filed_by_name' => $return->filer?->name,
+                'prepared_by' => $return->prepared_by,
+                'adjustments' => $return->adjustments,
+                'events' => $return->events->sortByDesc('id')->values()->map(fn ($e) => [
+                    'id' => $e->id, 'action' => $e->action, 'from_status' => $e->from_status, 'to_status' => $e->to_status,
+                    'comment' => $e->comment, 'user' => $e->user?->name, 'created_at' => $e->created_at,
+                ]),
+                'attachments' => $return->attachments,
+                'has_workspace' => $return->hasWorkspace(),
+            ],
+            'workspace' => $this->workspaceFor($return, $registry),
+            'versions' => $versions,
+            'tasks' => ComplianceTask::where('company_id', $company->id)
+                ->where('compliance_return_id', $return->id)->with('assignee:id,name')->latest()->get(),
+            'returnTypes' => $registry->keys(),
+            'currencies' => $this->currencies($company),
+        ]);
+    }
+
+    /**
+     * Rebuild a draft's working papers from the books as they stand now. A
+     * draft always shows live figures, so this records that someone refreshed
+     * it (and when) after correcting the books; frozen returns refuse.
+     */
+    public function recalculate(Request $request, ComplianceReturn $complianceReturn): RedirectResponse
+    {
+        $this->authorizeReturn($request, $complianceReturn);
+        if ($complianceReturn->status !== 'draft') {
+            return back()->with('error', 'Only draft returns can be recalculated. Prepared, approved and filed returns keep '
+                .'the figures they were signed off on; reopen a prepared return or create an amendment instead.');
+        }
+        $complianceReturn->events()->create([
+            'action' => 'recalculated', 'from_status' => 'draft', 'to_status' => 'draft', 'user_id' => $request->user()->id,
+        ]);
+
+        return back()->with('success', 'Working papers recalculated from the current books.');
+    }
+
+    /** A printable copy of the return for the file and for the client. */
+    public function pdf(Request $request, ComplianceReturn $complianceReturn, ComplianceReturnTypeRegistry $registry): HttpResponse
+    {
+        $this->authorizeReturn($request, $complianceReturn);
+        $return = $complianceReturn->load(['company', 'adjustments', 'events.user:id,name',
+            'preparer:id,name', 'reviewer:id,name', 'approver:id,name', 'filer:id,name']);
+
+        $filename = Str::slug(implode('-', array_filter([
+            $return->company->code, $return->return_type, $return->instalment ? 'qpd'.$return->instalment : null,
+            $return->period_from->format('Y-m-d'), 'to', $return->period_to->format('Y-m-d'),
+            $return->amendment_no ? 'amendment-'.$return->amendment_no : null,
+        ]))).'.pdf';
+
+        return Pdf::loadView('exports.compliance-return', [
+            'return' => $return,
+            'workspace' => $this->workspaceFor($return, $registry),
+            'logo' => $this->logoDataUri(),
+        ])->setPaper('a4', 'landscape')->download($filename);
     }
 
     public function store(Request $request, ComplianceReturnTypeRegistry $registry): RedirectResponse
@@ -101,7 +183,7 @@ class ComplianceController extends Controller
             return $this->openExisting($this->existingReturn($company->id, $data), $data);
         }
 
-        return redirect()->route('compliance.index', ['return_id' => $return->id])->with('success', 'Compliance return workspace created.');
+        return redirect()->route('compliance.returns.show', $return)->with('success', 'Compliance return workspace created.');
     }
 
     public function addAdjustment(Request $request, ComplianceReturn $complianceReturn): RedirectResponse
@@ -276,7 +358,7 @@ class ComplianceController extends Controller
             $amendment->events()->create(['action' => 'amendment_created', 'to_status' => 'draft', 'comment' => 'Amends return #'.$complianceReturn->id, 'user_id' => $request->user()->id]);
             return $amendment;
         });
-        return redirect()->route('compliance.index', ['return_id' => $amendment->id])->with('success', 'Amendment workspace created.');
+        return redirect()->route('compliance.returns.show', $amendment)->with('success', 'Amendment workspace created.');
     }
 
     public function storeTask(Request $request): RedirectResponse
@@ -298,6 +380,39 @@ class ComplianceController extends Controller
         abort_unless($task->company_id === $request->user()->current_company_id, 403);
         $task->update(['status' => 'completed', 'completed_at' => now()]);
         return back()->with('success', 'Compliance task completed.');
+    }
+
+    /** What the returns register shows for one return. */
+    protected function listRow(ComplianceReturn $r): array
+    {
+        return [
+            'id' => $r->id, 'return_type' => $r->return_type, 'instalment' => $r->instalment,
+            'period_from' => $r->period_from->toDateString(), 'period_to' => $r->period_to->toDateString(),
+            'due_date' => $r->due_date?->toDateString(), 'status' => $r->status,
+            'amendment_no' => $r->amendment_no, 'amends_return_id' => $r->amends_return_id,
+            'headline' => $r->headline(),
+            'filing_reference' => $r->filing_reference, 'filed_at' => $r->filed_at?->toDateString(),
+            'prepared_by_name' => $r->preparer?->name, 'approved_by_name' => $r->approver?->name,
+            'overdue' => ! in_array($r->status, ['filed'], true) && $r->due_date?->lt(today()),
+            'has_snapshot' => ! empty($r->snapshot),
+        ];
+    }
+
+    /** Frozen snapshot once prepared; live figures while still a draft. */
+    protected function workspaceFor(ComplianceReturn $return, ComplianceReturnTypeRegistry $registry): array
+    {
+        if ($return->isFrozen()) {
+            return $return->snapshot;
+        }
+        $builder = $registry->has($return->return_type) ? $registry->for($return->return_type) : $registry->default();
+
+        return $builder->build($return->company, $return->period_from->toDateString(), $return->period_to->toDateString(), $return);
+    }
+
+    /** Currencies an adjustment may be booked in: the company's own plus any it has rates for. */
+    protected function currencies($company): array
+    {
+        return collect([$company->currency, 'USD', 'ZWG'])->filter()->unique()->values()->all();
     }
 
     protected function authorizeReturn(Request $request, ComplianceReturn $return): void
@@ -323,7 +438,7 @@ class ComplianceController extends Controller
         abort_unless($existing !== null, 409, 'This return already exists but could not be opened.');
         $label = $data['return_type'].($data['instalment'] ? ' instalment '.$data['instalment'] : '');
 
-        return redirect()->route('compliance.index', ['return_id' => $existing->id])
+        return redirect()->route('compliance.returns.show', $existing)
             ->with('error', 'A '.$label.' return already exists for this reporting period. The existing return has been opened.');
     }
 }

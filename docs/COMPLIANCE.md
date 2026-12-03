@@ -145,3 +145,25 @@ workspace — both are calendar-tracked.
 `app/Models/Compliance{Return,Deadline,Adjustment,ReturnEvent,Task}.php`,
 `resources/js/Pages/Compliance/{Index,Accountant}.vue`,
 `database/migrations/2026_08_03_15*_create_compliance_*.php`.
+
+## Returns register and return pages (2026-12-03)
+
+Returns are **prepared** in Toggle and **submitted by the user on ZIMRA TaRMS** (TaRMS has no
+public filing API). `/compliance` opens on the returns register: every return, newest
+period first, with due date (red when overdue), status, the settled amount per currency
+from the frozen snapshot (the emphasised column: net VAT, total PAYE, this QPD
+instalment), filing date and TaRMS reference, and who prepared and approved it.
+"Live working papers" shows VAT for any period without creating a return.
+
+Each return has its own page, `/compliance/returns/{id}`: sign-off trail, working papers,
+exceptions, adjustments, history (newest first), linked tasks, and links between the
+original and its amendments.
+
+- **Recalculate** (`POST …/recalculate`) is for drafts only. A draft's figures are always
+  live; the action records a `recalculated` event so the history shows when the books were
+  re-checked. Prepared, approved and filed returns keep their snapshot; corrections go
+  through *Reopen as draft* (prepared only) or an amendment.
+- **PDF** (`GET …/pdf`) prints the return for the file or the client: company and tax
+  number, period, status, TaRMS reference, summary, working papers, adjustments,
+  exceptions, sign-off and history. Drafts carry a "do not file" banner.
+- Old `/compliance?return_id=N` links redirect to the return's page.

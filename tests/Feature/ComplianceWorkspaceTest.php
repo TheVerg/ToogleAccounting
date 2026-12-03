@@ -93,10 +93,10 @@ class ComplianceWorkspaceTest extends TestCase
         ]);
 
         $response = $this->actingAs($this->maker)
-            ->from('/compliance?return_id='.$return->id)
+            ->from('/compliance/returns/'.$return->id)
             ->post("/compliance/returns/{$return->id}/transition", ['action' => 'prepare']);
 
-        $response->assertRedirect('/compliance?return_id='.$return->id)
+        $response->assertRedirect('/compliance/returns/'.$return->id)
             ->assertSessionHas('error', fn ($message) => str_contains($message, 'LEDGER'));
         $this->assertSame('draft', $return->fresh()->status);
     }
@@ -156,7 +156,7 @@ class ComplianceWorkspaceTest extends TestCase
         $this->actingAs($this->maker)->post('/compliance/returns', [
             'return_type' => 'VAT7', 'period_from' => '2026-07-01',
             'period_to' => '2026-07-31', 'due_date' => '2026-08-26',
-        ])->assertRedirect('/compliance?return_id='.$return->id)
+        ])->assertRedirect('/compliance/returns/'.$return->id)
             ->assertSessionHas('error', fn ($message) => str_contains($message, 'already exists'));
 
         $this->assertSame(1, ComplianceReturn::count());
@@ -483,5 +483,90 @@ class ComplianceWorkspaceTest extends TestCase
         ]);
 
         return $run;
+    }
+
+    protected function vatReturn(array $attributes = []): ComplianceReturn
+    {
+        return ComplianceReturn::create($attributes + [
+            'company_id' => $this->company->id, 'return_type' => 'VAT7',
+            'period_from' => '2026-07-01', 'period_to' => '2026-07-31', 'due_date' => '2026-08-25',
+        ]);
+    }
+
+    public function test_the_register_lists_returns_with_their_frozen_amount_and_filing_reference(): void
+    {
+        $standard = TaxRate::create(['company_id' => $this->company->id, 'name' => 'VAT 15.5%', 'rate' => 15.5, 'is_active' => true, 'zimra_tax_id' => 517]);
+        $this->invoice('STD', 100, $standard, 15.5);
+        $snapshot = app(\App\Services\Compliance\Vat7Workspace::class)->build($this->company, '2026-07-01', '2026-07-31');
+        $filed = $this->vatReturn(['status' => 'filed', 'snapshot' => $snapshot, 'filing_reference' => 'TARMS-123',
+            'filed_at' => '2026-08-20 10:00:00', 'prepared_by' => $this->maker->id, 'approved_by' => $this->checker->id]);
+        $draft = $this->vatReturn(['period_from' => '2026-08-01', 'period_to' => '2026-08-31', 'due_date' => '2026-09-25']);
+
+        $this->actingAs($this->maker)->get('/compliance')->assertOk()->assertInertia(fn ($page) => $page
+            ->component('Compliance/Index')
+            ->where('returns.0.id', $draft->id)          // newest period first
+            ->where('returns.0.headline', null)          // drafts have no settled figure
+            ->where('returns.1.id', $filed->id)
+            ->where('returns.1.headline.0.currency', 'USD')
+            ->where('returns.1.headline.0.amount', 15.5)
+            ->where('returns.1.filing_reference', 'TARMS-123')
+            ->where('returns.1.prepared_by_name', $this->maker->name)
+            ->where('returns.1.approved_by_name', $this->checker->name));
+    }
+
+    public function test_a_return_opens_on_its_own_page_and_old_links_redirect_there(): void
+    {
+        $return = $this->vatReturn();
+
+        $this->actingAs($this->maker)->get('/compliance?return_id='.$return->id)
+            ->assertRedirect('/compliance/returns/'.$return->id);
+        $this->actingAs($this->maker)->get('/compliance/returns/'.$return->id)->assertOk()
+            ->assertInertia(fn ($page) => $page->component('Compliance/Return')
+                ->where('complianceReturn.id', $return->id)
+                ->has('workspace.rows')
+                ->has('versions', 1));
+    }
+
+    public function test_another_companys_return_cannot_be_opened_or_downloaded(): void
+    {
+        $other = Company::create(['name' => 'Other Co', 'code' => 'OC', 'type' => 'holding', 'currency' => 'USD']);
+        $return = $this->vatReturn(['company_id' => $other->id]);
+
+        $this->actingAs($this->maker)->get('/compliance/returns/'.$return->id)->assertForbidden();
+        $this->actingAs($this->maker)->get('/compliance/returns/'.$return->id.'/pdf')->assertForbidden();
+    }
+
+    public function test_only_drafts_can_be_recalculated_and_the_refresh_is_logged(): void
+    {
+        $draft = $this->vatReturn();
+        $this->actingAs($this->maker)->post("/compliance/returns/{$draft->id}/recalculate")->assertSessionHas('success');
+        $this->assertSame(['recalculated'], $draft->events()->pluck('action')->all());
+
+        $filed = $this->vatReturn(['period_from' => '2026-06-01', 'period_to' => '2026-06-30', 'status' => 'filed', 'snapshot' => ['rows' => []]]);
+        $this->actingAs($this->maker)->post("/compliance/returns/{$filed->id}/recalculate")->assertSessionHas('error');
+        $this->assertSame(0, $filed->events()->count());
+    }
+
+    public function test_a_filed_return_keeps_its_frozen_figures_after_new_postings(): void
+    {
+        $standard = TaxRate::create(['company_id' => $this->company->id, 'name' => 'VAT 15.5%', 'rate' => 15.5, 'is_active' => true, 'zimra_tax_id' => 517]);
+        $this->invoice('STD', 100, $standard, 15.5);
+        $snapshot = app(\App\Services\Compliance\Vat7Workspace::class)->build($this->company, '2026-07-01', '2026-07-31');
+        $return = $this->vatReturn(['status' => 'filed', 'snapshot' => $snapshot]);
+
+        $this->invoice('LATE', 200, $standard, 31);   // posted after filing
+
+        $this->actingAs($this->maker)->get('/compliance/returns/'.$return->id)
+            ->assertInertia(fn ($page) => $page->where('workspace.rows.0.output_vat', 15.5));
+    }
+
+    public function test_a_return_downloads_as_a_pdf(): void
+    {
+        $return = $this->vatReturn(['filing_reference' => 'TARMS-9']);
+
+        $response = $this->actingAs($this->maker)->get('/compliance/returns/'.$return->id.'/pdf');
+
+        $response->assertOk()->assertDownload('cc-vat7-2026-07-01-to-2026-07-31.pdf');
+        $this->assertStringStartsWith('%PDF', $response->getContent());
     }
 }

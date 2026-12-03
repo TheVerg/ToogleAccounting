@@ -278,6 +278,8 @@ Route::middleware(['auth', 'company'])->group(function () {
     Route::middleware('permission:compliance.view')->prefix('compliance')->group(function () {
         Route::get('/', [ComplianceController::class, 'index'])->name('compliance.index');
         Route::get('/accountant', AccountantComplianceController::class)->name('compliance.accountant');
+        Route::get('/returns/{complianceReturn}', [ComplianceController::class, 'show'])->name('compliance.returns.show');
+        Route::get('/returns/{complianceReturn}/pdf', [ComplianceController::class, 'pdf'])->name('compliance.returns.pdf');
         Route::get('/returns/{complianceReturn}/evidence-pack', ComplianceEvidencePackController::class)->name('compliance.evidence');
         Route::middleware('permission:compliance.manage')->group(function () {
             Route::post('/returns', [ComplianceController::class, 'store'])->name('compliance.returns.store');
@@ -287,6 +289,7 @@ Route::middleware(['auth', 'company'])->group(function () {
             Route::post('/tasks', [ComplianceController::class, 'storeTask'])->name('compliance.tasks.store');
             Route::post('/tasks/{task}/complete', [ComplianceController::class, 'completeTask'])->name('compliance.tasks.complete');
             Route::post('/returns/{complianceReturn}/amend', [ComplianceController::class, 'amend'])->name('compliance.returns.amend');
+            Route::post('/returns/{complianceReturn}/recalculate', [ComplianceController::class, 'recalculate'])->name('compliance.returns.recalculate');
         });
         Route::post('/returns/{complianceReturn}/transition', [ComplianceController::class, 'transition'])
             ->middleware('permission:compliance.manage')->name('compliance.returns.transition');

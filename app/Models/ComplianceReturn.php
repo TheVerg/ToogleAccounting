@@ -40,4 +40,41 @@ class ComplianceReturn extends Model
     public function adjustments(): HasMany { return $this->hasMany(ComplianceAdjustment::class); }
     public function events(): HasMany { return $this->hasMany(ComplianceReturnEvent::class); }
     public function deadline(): HasMany { return $this->hasMany(ComplianceDeadline::class); }
+    public function preparer(): BelongsTo { return $this->belongsTo(User::class, 'prepared_by'); }
+    public function reviewer(): BelongsTo { return $this->belongsTo(User::class, 'reviewed_by'); }
+    public function approver(): BelongsTo { return $this->belongsTo(User::class, 'approved_by'); }
+    public function filer(): BelongsTo { return $this->belongsTo(User::class, 'filed_by'); }
+    public function amends(): BelongsTo { return $this->belongsTo(self::class, 'amends_return_id'); }
+
+    /** Draft figures are live; anything past draft is the frozen snapshot. */
+    public function isFrozen(): bool
+    {
+        return $this->status !== 'draft' && ! empty($this->snapshot);
+    }
+
+    /**
+     * The amount this return settles, per currency, from its frozen snapshot:
+     * the emphasised column of the working papers (net VAT, total PAYE, the
+     * QPD instalment). Null for drafts, whose figures are still moving.
+     *
+     * @return array<int, array{currency: string, amount: float}>|null
+     */
+    public function headline(): ?array
+    {
+        if (! $this->isFrozen()) {
+            return null;
+        }
+        $snapshot = $this->snapshot;
+        $rows = collect($snapshot['rows'] ?? $snapshot['schedules'] ?? []);
+        $key = collect($snapshot['columns'] ?? [])->firstWhere('emphasis', true)['key'] ?? 'net_vat';
+
+        // A QPD snapshot lists all four instalments; only this one is payable now.
+        if ($this->return_type === 'QPD') {
+            $rows = $rows->filter(fn ($row) => str_contains((string) ($row['instalment'] ?? ''), 'this return'));
+        }
+
+        return $rows->groupBy(fn ($row) => $row['currency'] ?? '')
+            ->map(fn ($group, $currency) => ['currency' => $currency, 'amount' => round((float) $group->sum($key), 2)])
+            ->values()->all();
+    }
 }
