@@ -34,7 +34,7 @@
         <thead>
             <tr>
                 @foreach ($headers as $i => $header)
-                    <th class="{{ $i > 0 && $i >= count($headers) - 3 ? 'num' : '' }}">{{ $header }}</th>
+                    <th class="{{ $i >= 2 ? 'num' : '' }}">{{ $header }}</th>
                 @endforeach
             </tr>
         </thead>
@@ -42,8 +42,9 @@
             @foreach ($rows as $row)
                 <tr>
                     @foreach ($row as $i => $cell)
-                        <td class="{{ is_numeric($cell) ? 'num' : '' }}">
-                            {{ is_numeric($cell) ? number_format((float) $cell, 2) : $cell }}
+                        {{-- Columns 0-1 are the account code and name; only amounts are formatted. --}}
+                        <td class="{{ $i >= 2 && is_numeric($cell) ? 'num' : '' }}">
+                            {{ $i >= 2 && is_numeric($cell) ? number_format((float) $cell, 2) : $cell }}
                         </td>
                     @endforeach
                 </tr>

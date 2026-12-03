@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\FinancialStatement;
 use Barryvdh\DomPDF\Facade\Pdf;
+use App\Services\StatementSnapshotService;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -25,6 +26,11 @@ class StatementExportController extends Controller
             .' to '.$financialStatement->period_to->toDateString()
             .' · '.strtoupper($financialStatement->status)
             .($financialStatement->approved_at ? ' on '.$financialStatement->approved_at->toDateString() : '');
+        $byCurrency = str_contains((string) $financialStatement->scope_label, StatementSnapshotService::BY_CURRENCY_LABEL);
+        if ($byCurrency) {
+            $meta .= ' · Each currency column is in its own currency and is not added across; '
+                .'the total column is the official base-currency figure.';
+        }
         $headers = array_merge(['Code', 'Item'], $financialStatement->columns);
         $filename = str($title)->slug();
 
@@ -41,6 +47,7 @@ class StatementExportController extends Controller
             $logo = $this->logoDataUri();
 
             return Pdf::loadView('exports.statement', compact('title', 'meta', 'headers', 'rows', 'logo'))
+                ->setPaper('a4', count($financialStatement->columns) > 3 ? 'landscape' : 'portrait')
                 ->download($filename.'.pdf');
         }
 

@@ -60,6 +60,7 @@ class StatementRegisterController extends ReportController
             'canApprove' => $request->user()->can('companies.manage'),
             'viewCurrencies' => $this->reports->lineCurrencies($companyIds),
             'currencyViewTypes' => StatementSnapshotService::CURRENCY_VIEW_TYPES,
+            'byCurrencyTypes' => StatementSnapshotService::BY_CURRENCY_TYPES,
         ]);
     }
 
@@ -69,6 +70,8 @@ class StatementRegisterController extends ReportController
             'type' => ['required', Rule::in(array_keys(FinancialStatement::TYPES))],
             'scope' => ['required', Rule::in(['current', 'consolidated'])],
             'currency' => ['nullable', 'string', 'size:3'],
+            // 'by_currency': one column per currency plus the base total.
+            'layout' => ['nullable', Rule::in(['official', 'by_currency'])],
             'from' => ['nullable', 'date'],
             'to' => ['required', 'date', 'after_or_equal:from'],
         ]);
@@ -91,7 +94,20 @@ class StatementRegisterController extends ReportController
             $label .= ' — '.$currency.' transactions only';
         }
 
-        $snapshot = $snapshots->build($data['type'], $ids, $data['from'] ?? null, $data['to'], $company, $currency);
+        $byCurrency = ($data['layout'] ?? 'official') === 'by_currency';
+        if ($byCurrency) {
+            if (! in_array($data['type'], StatementSnapshotService::BY_CURRENCY_TYPES, true)) {
+                return back()->withErrors(['layout' => 'Only the profit & loss can be laid out by currency so far.']);
+            }
+            if ($currency) {
+                return back()->withErrors(['layout' => 'Choose either one currency or the side-by-side layout, not both.']);
+            }
+            $label .= ' — '.StatementSnapshotService::BY_CURRENCY_LABEL;
+        }
+
+        $snapshot = $byCurrency
+            ? $snapshots->buildByCurrency($data['type'], $ids, $data['from'] ?? null, $data['to'], $company)
+            : $snapshots->build($data['type'], $ids, $data['from'] ?? null, $data['to'], $company, $currency);
 
         $statement = FinancialStatement::create([
             'company_id' => $company->id,

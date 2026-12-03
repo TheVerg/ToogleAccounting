@@ -17,6 +17,12 @@ class StatementSnapshotService
     /** Statement types that can be generated as one currency's own books. */
     public const CURRENCY_VIEW_TYPES = ['trial-balance', 'profit-loss', 'balance-sheet'];
 
+    /** Statement types that can be laid out with a column per currency. */
+    public const BY_CURRENCY_TYPES = ['profit-loss'];
+
+    /** Appended to the scope label of a side-by-side statement; the viewer keys off it. */
+    public const BY_CURRENCY_LABEL = 'by currency (side by side)';
+
     /**
      * With $currency, the statement shows only that currency's transactions
      * at their own amounts (see ReportService::accountMovements); without
@@ -35,6 +41,59 @@ class StatementSnapshotService
             'ratios' => $this->ratios($companyIds, $from, $to, $company),
             'budget-vs-actual' => $this->budgetVsActual($company, (int) substr($to, 0, 4)),
         };
+    }
+
+    /**
+     * A statement with one column per transaction currency (each in its own
+     * currency, unconverted) and a final column with the official total in
+     * the base currency. The currency columns do not add across.
+     *
+     * @return array{columns: string[], lines: array}
+     */
+    public function buildByCurrency(string $type, array $companyIds, ?string $from, string $to, Company $company): array
+    {
+        return match ($type) {
+            'profit-loss' => $this->profitLossByCurrency($companyIds, $from, $to, $company),
+        };
+    }
+
+    protected function profitLossByCurrency(array $ids, ?string $from, string $to, Company $company): array
+    {
+        $r = $this->reports->profitLossByCurrency($ids, $from, $to, $company);
+        $keys = [...$r['currencies'], 'total'];
+        // Accounts with nothing in a currency show blank there, not 0.00.
+        $cells = fn (array $amounts, bool $blankZero = true) => array_map(
+            fn ($k) => $blankZero && abs($amounts[$k]) < 0.005 ? '' : $amounts[$k], $keys);
+
+        $lines = [];
+        if ($r['groups']) {
+            foreach ($r['groups'] as $group) {
+                $lines[] = $this->line('', $group['label'], [], 0, 'section_header');
+                foreach ($group['rows'] as $row) {
+                    $isRollup = ! empty($row['children']);
+                    $lines[] = $this->line($row['code'], $row['name'], $isRollup ? array_fill(0, count($keys), '') : $cells($row['amounts']), 1, $isRollup ? 'line' : 'account');
+                    foreach ($row['children'] as $child) {
+                        $lines[] = $this->line($child['code'], $child['name'], $cells($child['amounts']), 2, 'account');
+                    }
+                }
+                $lines[] = $this->line('', 'Total '.$group['label'], $cells($group['totals'], false), 0, 'subtotal');
+            }
+        } else {
+            foreach ([['income', 'Total income', 'total_income'], ['expenses', 'Total expenses', 'total_expenses']] as [$side, $label, $totalKey]) {
+                foreach ($r[$side] as $row) {
+                    $lines[] = $this->line($row['code'], $row['name'], $cells($row['amounts']), 1, 'account');
+                }
+                $lines[] = $this->line('', $label, $cells($r[$totalKey], false), 0, 'subtotal');
+            }
+        }
+        $lines[] = $this->line('', 'NET PROFIT / (LOSS)', $cells($r['net_profit'], false), 0, 'total');
+        $lines[] = $this->line('', 'CALCULATION CHECK', array_map(
+            fn ($k) => round($r['total_income'][$k] - $r['total_expenses'][$k] - $r['net_profit'][$k], 2), $keys), 0, 'check');
+
+        return [
+            'columns' => [...$r['currencies'], 'Total ('.$r['base'].')'],
+            'lines' => $lines,
+        ];
     }
 
     protected function budgetVsActual(Company $company, int $year): array

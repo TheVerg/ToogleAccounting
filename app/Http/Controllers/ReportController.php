@@ -140,6 +140,7 @@ class ReportController extends Controller
             'viewCurrencies' => in_array($type, StatementSnapshotService::CURRENCY_VIEW_TYPES, true)
                 ? $this->reports->lineCurrencies($companyIds)
                 : [],
+            'canLayoutByCurrency' => in_array($type, StatementSnapshotService::BY_CURRENCY_TYPES, true),
         ]);
     }
 

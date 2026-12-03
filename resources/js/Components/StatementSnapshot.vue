@@ -175,7 +175,18 @@ const isCheckBalanced = (line) => {
     return value !== null && Math.abs(value) < 0.01;
 };
 
-const displayValue = (line, value) => {
+// Currency views: a single-currency statement reads in that currency; a
+// side-by-side one names its currency in each column ("ZWG", "Total (USD)").
+const columnCurrency = (index) => {
+    const label = props.statement?.scope_label ?? '';
+    if (label.includes('by currency')) {
+        const col = props.statement.columns?.[index] ?? '';
+        return col.match(/^([A-Z]{3})$/)?.[1] ?? col.match(/\(([A-Z]{3})\)/)?.[1];
+    }
+    return label.match(/— ([A-Z]{3}) transactions only/)?.[1];
+};
+
+const displayValue = (line, value, index) => {
     // Roll-up parent rows (a "line" whose leaf accounts follow it) don't
     // repeat an amount — their leaves carry the figures. Cash-flow uses
     // "line" for its own valued sections, so it is excluded.
@@ -183,7 +194,7 @@ const displayValue = (line, value) => {
         return '';
     }
 
-    return typeof value === 'number' ? money(value) : value;
+    return typeof value === 'number' ? money(value, columnCurrency(index)) : value;
 };
 </script>
 
@@ -235,7 +246,7 @@ const displayValue = (line, value) => {
                             :key="vi"
                             class="whitespace-nowrap px-4 py-2 text-right tabular-nums"
                         >
-                            {{ displayValue(line, v) }}
+                            {{ displayValue(line, v, vi) }}
                         </td>
                     </template>
                 </tr>

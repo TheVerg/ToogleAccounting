@@ -219,4 +219,88 @@ class CurrencyViewStatementsTest extends TestCase
 
         $this->assertSame(0, FinancialStatement::count());
     }
+
+    protected function issueUsdInvoice(float $amount, string $date): Invoice
+    {
+        $client = Contact::firstOrCreate(['company_id' => $this->company->id, 'name' => 'Client'], ['type' => 'customer']);
+        $invoice = Invoice::create([
+            'company_id' => $this->company->id, 'contact_id' => $client->id,
+            'invoice_no' => 'INV-'.uniqid(), 'issue_date' => $date, 'status' => 'draft',
+            'subtotal' => $amount, 'tax_amount' => 0, 'total' => $amount, 'currency' => 'USD',
+        ]);
+        $invoice->items()->create([
+            'account_id' => app(ChartOfAccountsService::class)->find($this->company, '4000')->id,
+            'description' => 'Work', 'quantity' => 1, 'unit_price' => $amount, 'amount' => $amount,
+        ]);
+
+        return app(AccountingService::class)->issueInvoice($invoice->fresh(['items', 'contact', 'company']), $this->user->id);
+    }
+
+    /** USD 500 and ZWG 27,000 (= USD 1,000) of sales; the ZWG side settles at a $100 FX loss. */
+    protected function mixedCurrencyYear(): void
+    {
+        $this->rate('2026-01-01', 27);
+        $this->issueUsdInvoice(500, '2026-01-04');
+        $invoice = $this->issueZwgInvoice(27000, '2026-01-05');
+        $this->rate('2026-02-01', 30);
+        app(AccountingService::class)->recordInvoicePayment($invoice->fresh('company'), [
+            'date' => '2026-02-05', 'amount' => 27000, 'deposit_account_id' => $this->zwgBank->id,
+        ], $this->user->id);
+    }
+
+    public function test_the_side_by_side_pl_has_a_column_per_currency_and_the_official_total(): void
+    {
+        $this->mixedCurrencyYear();
+
+        $r = app(ReportService::class)->profitLossByCurrency([$this->company->id], '2026-01-01', '2026-12-31', $this->company);
+
+        $this->assertSame(['USD', 'ZWG'], $r['currencies']);
+        $this->assertSame(['USD' => 500.0, 'ZWG' => 27000.0, 'total' => 1500.0], $r['total_income']);
+        // The FX loss exists only after conversion, so only in the total.
+        $this->assertSame(['USD' => 0.0, 'ZWG' => 0.0, 'total' => 100.0], $r['total_expenses']);
+        $this->assertSame(['USD' => 500.0, 'ZWG' => 27000.0, 'total' => 1400.0], $r['net_profit']);
+        // The total column is exactly the official P&L.
+        $this->assertSame(
+            app(ReportService::class)->profitLoss([$this->company->id], '2026-01-01', '2026-12-31')['net_profit'],
+            $r['net_profit']['total'],
+        );
+    }
+
+    public function test_a_side_by_side_pl_can_be_generated_and_exported(): void
+    {
+        $this->mixedCurrencyYear();
+
+        $this->actingAs($this->user)->post('/statements/register', [
+            'type' => 'profit-loss', 'scope' => 'current', 'layout' => 'by_currency',
+            'from' => '2026-01-01', 'to' => '2026-12-31',
+        ])->assertSessionHasNoErrors();
+
+        $statement = FinancialStatement::latest('id')->firstOrFail();
+        $this->assertSame(['USD', 'ZWG', 'Total (USD)'], $statement->columns);
+        $this->assertStringContainsString('by currency', $statement->scope_label);
+
+        $lines = collect($statement->lines);
+        $sales = $lines->firstWhere('code', '4000');
+        $this->assertEquals([500, 27000, 1500], $sales['values']);
+        $fx = $lines->firstWhere('code', '5960');
+        $this->assertEquals(['', '', 100], $fx['values'], 'blank in the currency columns, in the total only');
+        $this->assertEquals([500, 27000, 1400], $lines->firstWhere('line_type', 'total')['values']);
+        $this->assertEquals([0, 0, 0], $lines->firstWhere('line_type', 'check')['values']);
+
+        $this->actingAs($this->user)->get("/statements/register/{$statement->id}/export?format=pdf")->assertOk();
+        $csv = $this->actingAs($this->user)->get("/statements/register/{$statement->id}/export?format=csv")->getContent();
+        $this->assertStringStartsWith('Code,Item,USD,ZWG,Total (USD)', $csv);
+    }
+
+    public function test_side_by_side_is_refused_for_statements_that_do_not_support_it_or_with_one_currency(): void
+    {
+        $this->mixedCurrencyYear();
+
+        $this->actingAs($this->user)->post('/statements/register', [
+            'type' => 'cash-flow', 'scope' => 'current', 'layout' => 'by_currency', 'to' => '2026-12-31',
+        ])->assertSessionHasErrors('layout');
+        $this->actingAs($this->user)->post('/statements/register', [
+            'type' => 'profit-loss', 'scope' => 'current', 'layout' => 'by_currency', 'currency' => 'ZWG', 'to' => '2026-12-31',
+        ])->assertSessionHasErrors('layout');
+    }
 }

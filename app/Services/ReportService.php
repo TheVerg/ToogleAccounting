@@ -172,6 +172,93 @@ class ReportService
     }
 
     /**
+     * The P&L side by side: one column per transaction currency, each in its
+     * own currency and unconverted, plus the official total in the base
+     * currency. The currency columns do not add up to the total — they are
+     * different units, and exchange gains/losses exist only in the base.
+     *
+     * Rows are the union of accounts with activity in any column, grouped
+     * exactly like the official P&L (the same rows go through
+     * metadataGroups() once per column, so the structures line up).
+     *
+     * @return array{currencies: string[], base: string, groups: ?array, income: array, expenses: array,
+     *               total_income: array, total_expenses: array, net_profit: array}
+     *         Amount arrays are keyed by currency code plus 'total'.
+     */
+    public function profitLossByCurrency(array $companyIds, ?string $from, ?string $to, Company $baseCompany): array
+    {
+        $official = $this->profitLoss($companyIds, $from, $to);
+        $views = [];
+        foreach ($this->lineCurrencies($companyIds) as $currency) {
+            $view = $this->profitLoss($companyIds, $from, $to, null, $currency);
+            if ($view['income']->isNotEmpty() || $view['expenses']->isNotEmpty()) {
+                $views[$currency] = $view;
+            }
+        }
+        $currencies = array_keys($views);
+        $keys = [...$currencies, 'total'];
+
+        // code => row with amounts per column, for income and expenses.
+        $union = function (string $side) use ($official, $views, $keys) {
+            $rows = [];
+            foreach (['total' => $official, ...$views] as $column => $report) {
+                foreach ($report[$side] as $row) {
+                    $rows[$row['code']] ??= $row + ['amounts' => array_fill_keys($keys, 0.0)];
+                    $rows[$row['code']]['amounts'][$column] = $row['amount'];
+                }
+            }
+            ksort($rows, SORT_STRING);
+
+            return array_values($rows);
+        };
+        $income = $union('income');
+        $expenses = $union('expenses');
+
+        $sum = fn (array $rows) => collect($keys)->mapWithKeys(fn ($k) => [$k => round(collect($rows)->sum(fn ($r) => $r['amounts'][$k]), 2)])->all();
+        $totalIncome = $sum($income);
+        $totalExpenses = $sum($expenses);
+        $net = collect($keys)->mapWithKeys(fn ($k) => [$k => round($totalIncome[$k] - $totalExpenses[$k], 2)])->all();
+
+        // Group once per column, then zip the column amounts together.
+        $column = fn (array $rows, string $k) => array_map(fn ($r) => ['amount' => $r['amounts'][$k]] + $r, $rows);
+        $grouped = [];
+        foreach ($keys as $k) {
+            $grouped[$k] = $this->metadataGroups(['income' => $column($income, $k), 'expense' => $column($expenses, $k)]);
+        }
+        $groups = null;
+        if ($grouped['total'] !== null) {
+            $groups = [];
+            foreach ($grouped['total'] as $gi => $group) {
+                $pick = fn (callable $at) => collect($keys)->mapWithKeys(fn ($k) => [$k => $at($grouped[$k][$gi])])->all();
+                $rows = [];
+                foreach ($group['rows'] as $ri => $row) {
+                    $rows[] = [
+                        'code' => $row['code'], 'name' => $row['name'],
+                        'amounts' => $pick(fn ($g) => $g['rows'][$ri]['amount']),
+                        'children' => collect($row['children'] ?? [])->map(fn ($child, $ci) => [
+                            'code' => $child['code'], 'name' => $child['name'],
+                            'amounts' => $pick(fn ($g) => $g['rows'][$ri]['children'][$ci]['amount']),
+                        ])->all(),
+                    ];
+                }
+                $groups[] = ['label' => $group['label'], 'account_type' => $group['account_type'],
+                    'rows' => $rows, 'totals' => $pick(fn ($g) => $g['total'])];
+            }
+        }
+
+        return [
+            'currencies' => $currencies,
+            'base' => $baseCompany->currency,
+            'groups' => $groups,
+            'income' => $income,
+            'expenses' => $expenses,
+            'total_income' => $totalIncome,
+            'total_expenses' => $totalExpenses,
+            'net_profit' => $net,
+        ];
+    }
+
+    /**
      * Group statement rows by the statement_group / statement_line tags
      * carried on each chart-of-accounts line item. Accounts sharing a
      * statement_line roll up into one presented line (e.g. "Cash and cash

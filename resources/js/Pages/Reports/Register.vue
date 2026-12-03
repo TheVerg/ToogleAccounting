@@ -13,6 +13,7 @@ const props = defineProps({
     canApprove: Boolean,
     viewCurrencies: { type: Array, default: () => [] },
     currencyViewTypes: { type: Array, default: () => [] },
+    byCurrencyTypes: { type: Array, default: () => [] },
 });
 
 const showGenerate = ref(false);
@@ -49,7 +50,9 @@ const form = useForm({
 });
 
 const submit = () => {
-    form.post('/statements/register', {
+    form
+    .transform((data) => (data.currency === '*' ? { ...data, currency: '', layout: 'by_currency' } : { ...data, layout: 'official' }))
+    .post('/statements/register', {
         preserveScroll: true,
         onSuccess: () => {
             showGenerate.value = false;
@@ -254,9 +257,11 @@ const statusBadge = {
                         <label class="mb-1 block text-sm text-gray-600">Currency</label>
                         <select v-model="form.currency" class="w-full rounded-md border-gray-300 text-sm">
                             <option value="">Official — all currencies converted to base</option>
+                            <option v-if="byCurrencyTypes.includes(form.type)" value="*">Side by side — a column per currency, plus the total in base</option>
                             <option v-for="c in viewCurrencies" :key="c" :value="c">{{ c }} transactions only (unconverted)</option>
                         </select>
-                        <p v-if="form.errors.currency" class="mt-1 text-xs text-red-600">{{ form.errors.currency }}</p>
+                        <p v-if="form.currency === '*'" class="mt-1 text-xs text-gray-500">Each currency column is in its own currency and is not added across. The total column is the official figure in the base currency, converted at transaction-date rates and including exchange gains and losses.</p>
+                        <p v-if="form.errors.currency || form.errors.layout" class="mt-1 text-xs text-red-600">{{ form.errors.currency || form.errors.layout }}</p>
                     </div>
                     <div>
                         <label class="mb-1 block text-sm text-gray-600">From <span class="text-gray-400">(optional)</span></label>

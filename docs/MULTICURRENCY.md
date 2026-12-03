@@ -158,3 +158,13 @@ closing rate. Deferred to last — proper accounting, but most SME value comes e
   deactivated ones, otherwise creates "Cash on Hand (XXX)" and "Bank Account (XXX)" on the next
   free codes after 1000 and 1010. Switching a currency off never removes accounts. Migration
   `2026_12_03_140000` did the same for currencies already enabled.
+
+## Side-by-side P&L (2026-12-03)
+
+Generating a Profit & Loss offers "Side by side — a column per currency, plus the total in base"
+(`layout=by_currency`, `ReportService::profitLossByCurrency`, `StatementSnapshotService::buildByCurrency`).
+Each currency column is that currency's own books, unconverted; the last column, "Total (BASE)", is
+exactly the official P&L. Currency columns do not add across, and exchange gains/losses appear only
+in the total column. It is saved, approved and exported (PDF landscape when more than three columns,
+CSV) like any other statement; the scope label ends "by currency (side by side)". Next: trial balance,
+a currency exposure report, and a currency view of the cash flow.
