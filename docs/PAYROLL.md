@@ -61,7 +61,7 @@ salary stays in base currency. On each run:
    holds `local`, `foreign_base` and `foreign` figures; local = total − foreign
    share, so the parts always add back exactly). NSSA is not divided.
 4. Posting credits the foreign share of net pay to that currency's cash/bank
-   account (`payroll_runs.split_accounts`, default: the company's first active
+   account (`payroll_runs.split_accounts`, default: the company's first active bank (else cash)
    account in the currency) and the foreign share of PAYE + levy to that
    currency's "Tax Payable — XXX" account, both with `currency`, `fx_rate` and
    `currency_credit` set. The base parts post as before.

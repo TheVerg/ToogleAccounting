@@ -105,7 +105,7 @@ class SplitCurrencyPayrollTest extends TestCase
         $this->employee($company, 1000, 'ZWG', 40);
 
         $run = $this->generate($company);
-        $zwgBank = Account::where('company_id', $company->id)->where('currency', 'ZWG')->whereIn('subtype', Account::MONEY_SUBTYPES)->orderBy('code')->first();
+        $zwgBank = Account::where('company_id', $company->id)->where('currency', 'ZWG')->where('subtype', 'bank')->first();
         $this->assertSame(['ZWG' => $zwgBank->id], $run->split_accounts);
 
         app(PayrollService::class)->approve($run, [], $this->user->id);

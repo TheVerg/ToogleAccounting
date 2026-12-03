@@ -192,15 +192,17 @@ class PayrollService
 
     /**
      * The money account the split share in $currency is paid from: the one
-     * chosen for the run, else the company's first active cash or bank
-     * account in that currency.
+     * chosen for the run, else the company's first active bank account in that
+     * currency (cash only if there is no bank account).
      */
     protected function splitAccount(Company $company, string $currency, ?int $chosenId): Account
     {
         $account = $chosenId
             ? Account::where('company_id', $company->id)->whereKey($chosenId)->first()
             : Account::where('company_id', $company->id)->whereIn('subtype', Account::MONEY_SUBTYPES)
-                ->where('is_active', true)->where('currency', $currency)->orderBy('code')->first();
+                ->where('is_active', true)->where('currency', $currency)
+                // Salaries are paid by transfer: a bank account beats cash on hand.
+                ->orderByRaw("CASE WHEN subtype = 'bank' THEN 0 ELSE 1 END")->orderBy('code')->first();
 
         if (! $account) {
             throw new InvalidArgumentException(
