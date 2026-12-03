@@ -59,6 +59,9 @@ return [
         'default_hs_code' => env('FDMS_DEFAULT_HS_CODE', '99001000'),
         'timezone' => env('FDMS_TIMEZONE', 'Africa/Harare'),
         'certificate_warning_days' => (int) env('FDMS_CERTIFICATE_WARNING_DAYS', 30),
+        // fdms:renew-certificates renews a device certificate this many days
+        // before it expires (daily, so a failed attempt is retried next day).
+        'certificate_renew_days' => (int) env('FDMS_CERTIFICATE_RENEW_DAYS', 30),
         'pending_warning_minutes' => (int) env('FDMS_PENDING_WARNING_MINUTES', 15),
         'alert_email' => env('FDMS_ALERT_EMAIL'),
         // Defaults for a newly registered device only. After that each

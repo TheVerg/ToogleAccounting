@@ -22,6 +22,17 @@ const autoCloseChanged = computed(() =>
     || (autoClose.auto_close_enabled && autoClose.auto_close_time !== props.device?.auto_close_time));
 const saveAutoClose = () => autoClose.put('/settings/fiscalisation/auto-close', { preserveScroll: true });
 
+const certificateExpiringSoon = computed(() => {
+    if (!props.device?.certificate_valid_until) return false;
+    const days = (new Date(props.device.certificate_valid_until) - new Date()) / 86400000;
+    return days <= 30;
+});
+const renewCertificate = () => {
+    if (confirm('Renew the ZIMRA certificate now? A new key is created and ZIMRA issues a new certificate for this device.')) {
+        router.post('/settings/fiscalisation/renew-certificate', {}, { preserveScroll: true });
+    }
+};
+
 // ZIMRA lets a fiscal day stay open for day_max_hours (24); warn from day_warning_hours (22).
 const dayOverdue = computed(() => props.device?.open_day
     && props.device.open_day.hours_open >= props.device.day_warning_hours);
@@ -102,9 +113,15 @@ const acknowledge = (r) => {
                     <p class="mt-1 text-sm text-gray-500">
                         Status: <span class="font-medium" :class="device.status === 'active' ? 'text-green-700' : 'text-amber-700'">{{ device.status }}</span>
                     </p>
-                    <p v-if="device.certificate_valid_until" class="mt-1 text-xs text-gray-400">
+                    <p v-if="device.certificate_valid_until" class="mt-1 text-xs" :class="certificateExpiringSoon ? 'font-medium text-red-600' : 'text-gray-400'">
                         Certificate valid until {{ fmtDate(device.certificate_valid_until) }}
                     </p>
+                    <p class="mt-1 text-xs text-gray-400">Renews automatically 30 days before it expires.</p>
+                    <button v-if="canManage && device.status === 'active'"
+                        class="mt-3 rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50"
+                        @click="renewCertificate">
+                        Renew certificate now
+                    </button>
                 </div>
                 <div class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
                     <p class="mb-2 text-xs font-semibold uppercase tracking-widest text-slate-400">Taxpayer (from ZIMRA)</p>

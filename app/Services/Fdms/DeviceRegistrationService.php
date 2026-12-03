@@ -2,8 +2,10 @@
 
 namespace App\Services\Fdms;
 
+use App\Models\AuditLog;
 use App\Models\Company;
 use App\Models\FiscalDevice;
+use Illuminate\Support\Facades\DB;
 use RuntimeException;
 
 /**
@@ -59,6 +61,54 @@ class DeviceRegistrationService
         }
 
         return $device->fresh();
+    }
+
+    /**
+     * Renew the device certificate before it expires (FDMS IssueCertificate):
+     * a fresh key pair and CSR, authenticated with the current certificate.
+     *
+     * Refused while any receipt is still unsubmitted: those payloads are
+     * signed with the current key, and once the certificate changes FDMS
+     * would no longer match them. The swap of certificate + key happens
+     * under the device row lock that receipt numbering also takes, so no
+     * receipt can be signed with a key that is being replaced.
+     */
+    public function renewCertificate(FiscalDevice $device): FiscalDevice
+    {
+        if ($device->receipts()->whereIn('status', ['pending', 'failed'])->exists()) {
+            throw new RuntimeException(
+                'Submit or resolve the receipts still waiting for ZIMRA before renewing the certificate.'
+            );
+        }
+
+        [$privateKeyPem, $csrPem] = $this->generateKeyAndCsr((int) $device->device_id, $device->serial_no);
+
+        return DB::transaction(function () use ($device, $privateKeyPem, $csrPem) {
+            $device = FiscalDevice::whereKey($device->id)->lockForUpdate()->firstOrFail();
+
+            $certificate = $this->client->issueCertificate($device, $csrPem);
+            $oldExpiry = $device->certificate_valid_until?->toDateString();
+
+            $device->update([
+                'certificate' => $certificate,
+                'private_key' => $privateKeyPem,
+                'certificate_valid_until' => self::certificateExpiry($certificate) ?? $device->certificate_valid_until,
+            ]);
+
+            AuditLog::record('fiscal_certificate_renewed', $device, [
+                'certificate_valid_until' => ['old' => $oldExpiry, 'new' => $device->certificate_valid_until?->toDateString()],
+            ], $device->company_id);
+
+            return $device->fresh();
+        });
+    }
+
+    /** Expiry date (Y-m-d) read from the certificate itself, or null if unreadable. */
+    public static function certificateExpiry(string $certificatePem): ?string
+    {
+        $parsed = @openssl_x509_parse($certificatePem);
+
+        return isset($parsed['validTo_time_t']) ? date('Y-m-d', $parsed['validTo_time_t']) : null;
     }
 
     /**

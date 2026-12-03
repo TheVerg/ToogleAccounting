@@ -346,6 +346,7 @@ Route::middleware(['auth', 'company'])->group(function () {
     Route::get('/settings/fiscalisation', [FiscalDeviceController::class, 'index'])->name('settings.fiscalisation.index');
     Route::post('/settings/fiscalisation', [FiscalDeviceController::class, 'store'])->name('settings.fiscalisation.store');
     Route::put('/settings/fiscalisation/auto-close', [FiscalDeviceController::class, 'updateAutoClose'])->name('settings.fiscalisation.auto-close');
+    Route::post('/settings/fiscalisation/renew-certificate', [FiscalDeviceController::class, 'renewCertificate'])->name('settings.fiscalisation.renew-certificate');
     Route::post('/settings/fiscalisation/day/open', [FiscalDayController::class, 'open'])->name('settings.fiscalisation.day.open');
     Route::post('/settings/fiscalisation/day/close', [FiscalDayController::class, 'close'])->name('settings.fiscalisation.day.close');
     Route::post('/settings/fiscalisation/day/sync', [FiscalDayController::class, 'sync'])->name('settings.fiscalisation.day.sync');

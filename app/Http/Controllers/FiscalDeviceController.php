@@ -111,6 +111,27 @@ class FiscalDeviceController extends Controller
             .($device->config['taxPayerName'] ?? $company->name).'. Invoices will now be fiscalised.');
     }
 
+    /** Renew the company's FDMS certificate now (it also renews itself 30 days before expiry). */
+    public function renewCertificate(Request $request, DeviceRegistrationService $registration): RedirectResponse
+    {
+        abort_unless($request->user()->isSystemAdmin(), 403);
+
+        $device = FiscalDevice::where('company_id', $request->user()->current_company_id)
+            ->where('status', 'active')
+            ->orderByDesc('id')
+            ->first();
+        abort_unless($device !== null, 422, 'No active fiscal device is registered for this company.');
+
+        try {
+            $device = $registration->renewCertificate($device);
+        } catch (Throwable $e) {
+            return back()->with('error', 'Certificate renewal failed: '.$e->getMessage());
+        }
+
+        return back()->with('success', 'Certificate renewed. Valid until '
+            .($device->certificate_valid_until?->toDateString() ?? 'unknown').'.');
+    }
+
     /**
      * The organisation owner's per-company choice: close the fiscal day
      * automatically at a set time, or close it by hand. The change is

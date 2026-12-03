@@ -50,6 +50,27 @@ class FdmsClient
         return $certificate;
     }
 
+    /**
+     * POST /Device/v1/{deviceID}/IssueCertificate — renews the device
+     * certificate for a new key pair, authenticated with the current
+     * certificate (mutual TLS). Returns the new certificate PEM.
+     */
+    public function issueCertificate(FiscalDevice $device, string $csrPem): string
+    {
+        $response = $this->deviceCall(
+            $device,
+            fn ($http, $base) => $http->post("{$base}/IssueCertificate", ['certificateRequest' => $csrPem]),
+            'issueCertificate',
+        );
+
+        $certificate = $response['certificate'] ?? null;
+        if (! $certificate) {
+            throw new RuntimeException('FDMS did not return a renewed certificate.');
+        }
+
+        return $certificate;
+    }
+
     public function getConfig(FiscalDevice $device): array
     {
         return $this->deviceCall($device, fn ($http, $base) => $http->get("{$base}/GetConfig"), 'getConfig');

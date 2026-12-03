@@ -19,3 +19,5 @@ Schedule::command('fdms:monitor --notify')->everyFiveMinutes()->withoutOverlappi
 // command runs often and decides per device; times are read in the FDMS
 // timezone (FiscalDevice::lastAutoCloseCutoff), never APP_TIMEZONE.
 Schedule::command('fdms:auto-close')->everyFiveMinutes()->withoutOverlapping();
+// Certificates last months; renew 30 days ahead, retrying daily on failure.
+Schedule::command('fdms:renew-certificates')->dailyAt('06:00')->timezone(config('services.fdms.timezone', 'Africa/Harare'))->withoutOverlapping();

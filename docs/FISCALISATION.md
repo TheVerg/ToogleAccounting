@@ -60,6 +60,16 @@ Depends on: **multi-currency Phase A** (built) — see [MULTICURRENCY.md](MULTIC
   page shows "Closes automatically at HH:MM", or for manual close a warning once
   an open day reaches `taxPayerDayMaxHrs − taxpayerDayEndNotificationHrs` (22 h).
   Verified against the FDMS test API: day 2 closed automatically, `FiscalDayClosed`.
+- **Certificate renewal (2026-12-03)**: FDMS certificates last about 6 months.
+  `DeviceRegistrationService::renewCertificate` generates a new key pair and CSR and
+  calls `IssueCertificate` (mutual TLS with the current certificate); the new
+  certificate and key replace the old under the device row lock, the expiry is read
+  from the certificate itself, and the renewal is audit-logged. It refuses while any
+  receipt is still pending/failed, because those are signed with the old key.
+  `fdms:renew-certificates` runs daily at 06:00 Harare and renews certificates
+  expiring within `FDMS_CERTIFICATE_RENEW_DAYS` (30); the owner also has a
+  "Renew certificate now" button. Verified against the FDMS test API: new
+  certificate issued, then a receipt and CloseDay signed with the new key accepted.
 
 ## Remaining human tasks (before production)
 
