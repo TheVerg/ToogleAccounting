@@ -66,6 +66,7 @@ class ReportController extends Controller
                 ['name' => 'Balance Sheet', 'description' => 'Assets, liabilities and equity as at a date, with drill-down.', 'href' => '/statements/balance-sheet'],
                 ['name' => 'Cash Flow', 'description' => 'Direct-method cash movements: operating, investing, financing.', 'href' => '/statements/cash-flow'],
                 ['name' => 'General Ledger', 'description' => 'Account-by-account listing of every posting with a running balance (live).', 'href' => '/statements/general-ledger'],
+                ['name' => 'Currency Exposure', 'description' => 'Per currency: cash, receivables and amounts owed, and what the net position is worth at the current rate (live).', 'href' => '/statements/currency-exposure'],
                 ['name' => 'Cash Book', 'description' => 'Receipts and payments through each cash and bank account, with running balance (live).', 'href' => '/statements/cash-book'],
                 ['name' => 'Budget vs Actual', 'description' => 'Fiscal-year budget compared with posted actuals (live analysis).', 'href' => '/statements/budget-vs-actual'],
                 ['name' => 'Tax Summary', 'description' => 'Output tax, input tax and net tax due for the period.', 'href' => '/statements/tax-summary'],
@@ -199,6 +200,22 @@ class ReportController extends Controller
                 ? $this->reports->generalLedger([$company->id], $account, $from, $to)
                 : null,
             'filters' => ['account' => $account?->id, 'from' => $from, 'to' => $to],
+            'scopeLabel' => $company->name,
+        ]);
+    }
+
+    /**
+     * Currency exposure: per currency, what is held and owed, its book value
+     * and its value at the rate on the date (live, as at a date).
+     */
+    public function currencyExposure(Request $request): Response
+    {
+        $company = $request->user()->currentCompany;
+        $asOf = $request->date('as_of')?->toDateString() ?? now()->toDateString();
+
+        return Inertia::render('Reports/CurrencyExposure', [
+            'report' => $this->reports->currencyExposure($this->reportingCompanyIds($request), $asOf, $company),
+            'filters' => ['as_of' => $asOf],
             'scopeLabel' => $company->name,
         ]);
     }

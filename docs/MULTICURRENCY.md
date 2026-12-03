@@ -171,5 +171,13 @@ CSV) like any other statement; the scope label ends "by currency (side by side)"
 The trial balance has the same layout with a debit/credit pair per currency ("USD Dr", "USD Cr", …,
 "Total (USD) Dr/Cr"); each currency balances on its own (with its "Currency conversions (net)" line
 where money moved between currencies) and the total pair equals the official trial balance. Balance
-check rows pass only if every column is zero. Next: a currency exposure report, and a currency view of
-the cash flow.
+check rows pass only if every column is zero.
+
+## Currency exposure (2026-12-03)
+
+Reporting › Currency Exposure (`/statements/currency-exposure`, `ReportService::currencyExposure`) shows,
+as at a date and per transaction currency, from the ledger: cash & bank, receivables, payables, tax owed
+and loans owed (in that currency), the net position, its book value in base (including posted
+revaluations), its value at the rate on the date, and the difference not yet recognised. Only the base
+columns are totalled. A currency with no rate on file shows "no rate" instead of failing. Next: a
+currency view of the cash flow.

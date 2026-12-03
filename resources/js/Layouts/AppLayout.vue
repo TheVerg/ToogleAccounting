@@ -76,6 +76,7 @@ const nav = computed(() => [
             { label: 'Financial Statements', href: '/statements/register', icon: 'statements', show: canDo('reports.view') },
             { label: 'General Ledger', href: '/statements/general-ledger', icon: 'journal', show: canDo('reports.view') },
             { label: 'Cash Book', href: '/statements/cash-book', icon: 'payments', show: canDo('reports.view') },
+            { label: 'Currency Exposure', href: '/statements/currency-exposure', icon: 'taxes', show: canDo('reports.view') },
             { label: 'Tax by Currency', href: '/statements/tax-by-currency', icon: 'taxes', show: canDo('reports.view') },
             { label: 'Tax Compliance', href: '/compliance', icon: 'taxes', show: canDo('compliance.view') },
             { label: 'Analysis', href: '/analysis', icon: 'benchmarks', show: canDo('reports.view') },
@@ -292,6 +293,9 @@ const pageDescription = computed(() => {
     }
     if (path === '/statements/general-ledger') {
         return 'Browse every posting to an account with running balances for any period.';
+    }
+    if (path === '/statements/currency-exposure') {
+        return 'What you hold and owe in each currency, and what it is worth at the current rate.';
     }
     if (path === '/statements/cash-book') {
         return 'Follow receipts and payments through each cash and bank account with running balances.';

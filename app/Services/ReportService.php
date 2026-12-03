@@ -782,6 +782,99 @@ class ReportService
     }
 
     /** Current balance of every money (cash/bank/petty cash) account. */
+    /** Exposure buckets: ledger subtypes per heading; liabilities are shown as amounts owed. */
+    public const EXPOSURE_BUCKETS = [
+        'cash' => ['subtypes' => ['cash', 'bank', 'petty_cash'], 'owed' => false],
+        'receivables' => ['subtypes' => ['receivable'], 'owed' => false],
+        'payables' => ['subtypes' => ['payable'], 'owed' => true],
+        'tax' => ['subtypes' => ['tax'], 'owed' => true],
+        'loans' => ['subtypes' => ['loan', 'shareholder_loan'], 'owed' => true],
+    ];
+
+    /**
+     * Currency exposure as at a date: per currency, what the business holds
+     * and is owed (cash, receivables) less what it owes (payables, tax,
+     * loans), in that currency; what that net position is carried at in the
+     * books (base currency, including revaluations); what it is worth at the
+     * rate on the date; and the difference — the gain or loss the rate has
+     * caused that the books have not recognised yet.
+     *
+     * Built from the ledger, so it covers every source document. Lines are
+     * attributed to the currency they were transacted in.
+     *
+     * @return array{base: string, as_of: string, rows: array, totals: array}
+     */
+    public function currencyExposure(array $companyIds, string $asOf, Company $baseCompany): array
+    {
+        $subtypes = collect(self::EXPOSURE_BUCKETS)->flatMap(fn ($b) => $b['subtypes'])->all();
+        $base = $baseCompany->currency;
+
+        $sums = DB::table('journal_lines as jl')
+            ->join('journal_entries as je', 'je.id', '=', 'jl.journal_entry_id')
+            ->join('accounts as a', 'a.id', '=', 'jl.account_id')
+            ->whereIn('je.status', ['posted', 'reversed'])
+            ->whereIn('je.company_id', $companyIds)
+            ->whereDate('je.date', '<=', $asOf)
+            ->whereIn('a.subtype', $subtypes)
+            // Tax receivable/payable accounts are liabilities here; skip tax expense.
+            ->where(fn ($q) => $q->where('a.subtype', '!=', 'tax')->orWhere('a.type', 'liability'))
+            ->groupBy('jl.currency', 'a.subtype')
+            ->select('jl.currency', 'a.subtype',
+                DB::raw('COALESCE(SUM(jl.currency_debit - jl.currency_credit), 0) as own'),
+                DB::raw('COALESCE(SUM(jl.debit - jl.credit), 0) as book'))
+            ->get();
+
+        $bucketOf = fn (string $subtype) => collect(self::EXPOSURE_BUCKETS)
+            ->search(fn ($b) => in_array($subtype, $b['subtypes'], true));
+
+        $rows = [];
+        foreach ($sums->groupBy(fn ($r) => $r->currency ?? $base) as $currency => $lines) {
+            $row = ['currency' => $currency] + array_fill_keys(array_keys(self::EXPOSURE_BUCKETS), 0.0);
+            $book = 0.0;
+            foreach ($lines as $line) {
+                $bucket = $bucketOf($line->subtype);
+                $sign = self::EXPOSURE_BUCKETS[$bucket]['owed'] ? -1 : 1;
+                $own = (float) $line->own;
+                // Base-currency lines carry no separate transaction amount.
+                if ($currency === $base && $own == 0.0) {
+                    $own = (float) $line->book;
+                }
+                $row[$bucket] = round($row[$bucket] + $sign * $own, 2);
+                $book += (float) $line->book;
+            }
+            $row['net'] = round($row['cash'] + $row['receivables'] - $row['payables'] - $row['tax'] - $row['loans'], 2);
+            $row['book_value'] = round($book, 2);
+
+            try {
+                $row['rate'] = app(ExchangeRateService::class)->rateFor($baseCompany, $currency, $asOf);
+                $row['value_at_rate'] = $currency === $base ? $row['net'] : app(ExchangeRateService::class)->toBase($row['net'], $row['rate']);
+                $row['unrecognised'] = round($row['value_at_rate'] - $row['book_value'], 2);
+            } catch (\InvalidArgumentException) {
+                $row['rate'] = null;   // no rate on file for this date
+                $row['value_at_rate'] = null;
+                $row['unrecognised'] = null;
+            }
+
+            $hasExposure = collect(array_keys(self::EXPOSURE_BUCKETS))->contains(fn ($k) => abs($row[$k]) >= 0.005)
+                || abs($row['book_value']) >= 0.005;
+            if ($hasExposure) {
+                $rows[] = $row;
+            }
+        }
+        // Base currency first, then alphabetical.
+        usort($rows, fn ($a, $b) => [$a['currency'] !== $base, $a['currency']] <=> [$b['currency'] !== $base, $b['currency']]);
+
+        // Only base-currency figures can be added across currencies.
+        $totals = [
+            'book_value' => round(array_sum(array_column($rows, 'book_value')), 2),
+            'value_at_rate' => collect($rows)->contains(fn ($r) => $r['value_at_rate'] === null)
+                ? null : round(array_sum(array_column($rows, 'value_at_rate')), 2),
+        ];
+        $totals['unrecognised'] = $totals['value_at_rate'] === null ? null : round($totals['value_at_rate'] - $totals['book_value'], 2);
+
+        return ['base' => $base, 'as_of' => $asOf, 'rows' => $rows, 'totals' => $totals];
+    }
+
     public function moneyBalances(array $companyIds): Collection
     {
         return collect(DB::table('journal_lines as jl')

@@ -328,6 +328,7 @@ Route::middleware(['auth', 'company'])->group(function () {
         Route::get('/general-ledger', [ReportController::class, 'generalLedger'])->name('reports.general-ledger');
         Route::get('/general-ledger/export', LedgerExportController::class)->name('reports.general-ledger.export');
         Route::get('/cash-book', [ReportController::class, 'cashBook'])->name('reports.cash-book');
+        Route::get('/currency-exposure', [ReportController::class, 'currencyExposure'])->name('reports.currency-exposure');
         // Month-end close / reopen (system admin only, enforced in controller).
         Route::post('/general-ledger/close', [PeriodLockController::class, 'close'])->name('periods.close');
         Route::post('/general-ledger/reopen', [PeriodLockController::class, 'reopen'])->name('periods.reopen');

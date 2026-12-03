@@ -344,4 +344,55 @@ class CurrencyViewStatementsTest extends TestCase
             $this->assertEquals(['debit' => $row['debit'], 'credit' => $row['credit']], $match['amounts']['total'], $row['code']);
         }
     }
+
+    public function test_currency_exposure_shows_the_position_per_currency_and_the_unrecognised_loss(): void
+    {
+        $this->rate('2026-01-01', 27);
+        $this->issueUsdInvoice(500, '2026-01-04');
+        $this->issueZwgInvoice(27000, '2026-01-05');   // booked at USD 1,000
+        $this->rate('2026-01-20', 30);                   // ZWG weakens: now worth USD 900
+
+        $this->actingAs($this->user)->get('/statements/currency-exposure?as_of=2026-01-31')->assertOk()
+            ->assertInertia(fn ($page) => $page->component('Reports/CurrencyExposure')
+                ->where('report.rows.0.currency', 'USD')
+                ->where('report.rows.0.receivables', 500)
+                ->where('report.rows.0.unrecognised', 0)
+                ->where('report.rows.1.currency', 'ZWG')
+                ->where('report.rows.1.receivables', 27000)
+                ->where('report.rows.1.net', 27000)
+                ->where('report.rows.1.book_value', 1000)
+                ->where('report.rows.1.value_at_rate', 900)
+                ->where('report.rows.1.unrecognised', -100)
+                ->where('report.totals.book_value', 1500)
+                ->where('report.totals.unrecognised', -100));
+    }
+
+    public function test_once_settled_the_loss_is_recognised_and_the_cash_is_carried_at_the_rate(): void
+    {
+        $this->mixedCurrencyYear();   // ZWG 27,000 received into the ZWG bank at 30 (USD 900)
+
+        $r = app(ReportService::class)->currencyExposure([$this->company->id], '2026-02-28', $this->company);
+        $zwg = collect($r['rows'])->firstWhere('currency', 'ZWG');
+
+        $this->assertSame(27000.0, $zwg['cash']);
+        $this->assertSame(0.0, $zwg['receivables']);
+        $this->assertSame(900.0, $zwg['book_value']);
+        $this->assertSame(0.0, $zwg['unrecognised'], 'the $100 loss is already in the books');
+    }
+
+    public function test_currency_exposure_flags_a_missing_rate_instead_of_failing(): void
+    {
+        $this->rate('2026-01-01', 27);
+        $this->issueZwgInvoice(27000, '2026-01-05');
+
+        $r = app(ReportService::class)->currencyExposure([$this->company->id], '2025-12-31', $this->company);
+        $this->assertSame([], $r['rows'], 'nothing existed yet');
+
+        \App\Models\ExchangeRate::query()->delete();
+        $r = app(ReportService::class)->currencyExposure([$this->company->id], '2026-01-31', $this->company);
+        $zwg = collect($r['rows'])->firstWhere('currency', 'ZWG');
+        $this->assertNull($zwg['rate']);
+        $this->assertNull($zwg['unrecognised']);
+        $this->assertNull($r['totals']['value_at_rate']);
+    }
 }
