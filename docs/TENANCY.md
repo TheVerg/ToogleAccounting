@@ -48,10 +48,16 @@ named after the first holding company.
 
 ## Known caveats
 
-- Role *definitions* are shared across tenants (they are permission bundles,
-  not data). A tenant admin with `roles.manage` edits definitions all tenants
-  use — if custom per-tenant roles become a requirement, roles need their own
-  `tenant_id`.
+- ~~Role definitions are shared across tenants~~ — fixed 2026-12-03. `roles.tenant_id`
+  null marks a **standard** role (a shared template); a tenant's own roles carry its
+  `tenant_id`. `App\Services\RoleCatalog` decides what a tenant sees: the standard
+  roles, with its own copy replacing a standard role of the same name, plus roles it
+  created. The first edit of a standard role creates the tenant's copy and moves that
+  tenant's assignments onto it ("customised"); "Undo changes" moves them back and
+  deletes the copy. Tenants cannot delete or rename standard roles; `system-admin` is
+  never copied. Different tenants may use the same role name. Caveat: new permissions
+  added later by `RolesAndPermissionsSeeder` reach the standard roles only, not a
+  tenant's customised copies.
 - There is no cross-tenant super-admin UI; operate on other tenants via
   artisan/DB. Add a support back-office if/when needed.
 - FDMS fiscalisation credentials (next feature) should hang off the tenant or
