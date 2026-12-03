@@ -2,7 +2,7 @@
 import AppLayout from '@/Layouts/AppLayout.vue';
 import { Head, router, useForm } from '@inertiajs/vue3';
 
-const props = defineProps({ bands: Array, rates: Array, tenantId: Number });
+const props = defineProps({ bands: Array, rates: Array, tenantId: Number, currencies: { type: Array, default: () => ['USD'] } });
 
 const band = useForm({ currency: 'USD', frequency: 'monthly', effective_from: '', effective_to: '', lower_bound: 0, upper_bound: '', rate: 0, deduction: 0, source_url: '', is_approved: false });
 const rate = useForm({ code: 'aids_levy', currency: 'USD', effective_from: '', effective_to: '', employee_rate: 0, employer_rate: 0, rate: '', ceiling: '', source_url: '', is_approved: false });
@@ -39,7 +39,7 @@ const label = 'mb-1 block text-sm text-gray-600';
             <form class="rounded-xl border border-slate-200 bg-white p-5 shadow-sm" @submit.prevent="submitBand">
                 <h2 class="mb-4 font-semibold text-slate-800">Add PAYE band</h2>
                 <div class="grid gap-3 sm:grid-cols-2">
-                    <div><label :class="label">Currency</label><input v-model="band.currency" maxlength="3" :class="field" required /></div>
+                    <div><label :class="label">Currency</label><select v-model="band.currency" :class="field" required><option v-for="c in currencies" :key="c" :value="c">{{ c }}</option></select></div>
                     <div>
                         <label :class="label">Frequency</label>
                         <select v-model="band.frequency" :class="field"><option>monthly</option><option>weekly</option><option>biweekly</option></select>
@@ -75,7 +75,7 @@ const label = 'mb-1 block text-sm text-gray-600';
                         <label :class="label">Code</label>
                         <select v-model="rate.code" :class="field"><option>aids_levy</option><option>nssa_pobs</option><option>nssa_apwcs</option><option>zimdef</option><option>nec</option><option>corporate_tax</option></select>
                     </div>
-                    <div><label :class="label">Currency</label><input v-model="rate.currency" maxlength="3" placeholder="Blank = all" :class="field" /></div>
+                    <div><label :class="label">Currency</label><select v-model="rate.currency" :class="field"><option value="">All currencies</option><option v-for="c in currencies" :key="c" :value="c">{{ c }}</option></select></div>
                     <div><label :class="label">Effective from</label><input v-model="rate.effective_from" type="date" :class="field" required /></div>
                     <div><label :class="label">Effective to</label><input v-model="rate.effective_to" type="date" :class="field" /></div>
                     <div><label :class="label">Employee rate</label><input v-model="rate.employee_rate" type="number" step="0.000001" min="0" max="1" :class="field" /></div>

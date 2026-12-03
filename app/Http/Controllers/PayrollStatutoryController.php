@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Models\Company;
 use App\Models\PayrollStatutoryRate;
 use App\Models\PayrollTaxBand;
 use Illuminate\Http\RedirectResponse;
@@ -23,13 +24,25 @@ class PayrollStatutoryController extends Controller
             'rates' => PayrollStatutoryRate::visibleToTenant($tenantId)
                 ->orderByDesc('effective_from')->orderBy('code')->get(),
             'tenantId' => $tenantId,
+            'currencies' => $this->currencies(),
         ]);
+    }
+
+    /**
+     * Payroll rules belong to the organisation, so they may be set for any
+     * currency one of its companies uses (Settings > Currencies).
+     */
+    protected function currencies(): array
+    {
+        return Company::with('currencies:id,code,is_active')->get()
+            ->flatMap(fn (Company $c) => $c->enabledCurrencyCodes())
+            ->unique()->sort()->values()->all();
     }
 
     public function storeBand(Request $request): RedirectResponse
     {
         $data = $request->validate([
-            'currency' => ['required', 'string', 'size:3'], 'frequency' => ['required', Rule::in(['monthly', 'weekly', 'biweekly'])],
+            'currency' => ['required', 'string', 'size:3', Rule::in($this->currencies())], 'frequency' => ['required', Rule::in(['monthly', 'weekly', 'biweekly'])],
             'effective_from' => ['required', 'date'], 'effective_to' => ['nullable', 'date', 'after_or_equal:effective_from'],
             'lower_bound' => ['required', 'numeric', 'min:0'], 'upper_bound' => ['nullable', 'numeric', 'gt:lower_bound'],
             'rate' => ['required', 'numeric', 'min:0', 'max:1'], 'deduction' => ['nullable', 'numeric', 'min:0'],
@@ -49,7 +62,7 @@ class PayrollStatutoryController extends Controller
     {
         $data = $request->validate([
             'code' => ['required', Rule::in(['aids_levy', 'nssa_pobs', 'nssa_apwcs', 'zimdef', 'nec', 'corporate_tax'])],
-            'currency' => ['nullable', 'string', 'size:3'], 'effective_from' => ['required', 'date'],
+            'currency' => ['nullable', 'string', 'size:3', Rule::in($this->currencies())], 'effective_from' => ['required', 'date'],
             'effective_to' => ['nullable', 'date', 'after_or_equal:effective_from'], 'employee_rate' => ['required', 'numeric', 'min:0', 'max:1'],
             'employer_rate' => ['required', 'numeric', 'min:0', 'max:1'], 'ceiling' => ['nullable', 'numeric', 'min:0'],
             // Single rate: used by codes with no employee/employer split. The QPD
