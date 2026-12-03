@@ -72,7 +72,7 @@ class TenantProvisioningService
 
             $owner->companies()->attach($company->id);
 
-            $adminRole = Role::where('name', 'system-admin')->firstOrFail();
+            $adminRole = Role::whereNull('tenant_id')->where('name', 'system-admin')->firstOrFail();
             DB::table('model_has_roles')->insert([
                 'role_id' => $adminRole->id,
                 'model_type' => $owner->getMorphClass(),
@@ -95,7 +95,7 @@ class TenantProvisioningService
 
     protected function ensureRolesExist(): void
     {
-        if (! Role::where('name', 'system-admin')->exists()) {
+        if (! Role::whereNull('tenant_id')->where('name', 'system-admin')->exists()) {
             (new RolesAndPermissionsSeeder)->run();
         }
     }

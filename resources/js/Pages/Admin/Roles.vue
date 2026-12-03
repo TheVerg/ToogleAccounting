@@ -44,7 +44,16 @@ const submit = () => {
 };
 
 const destroy = (r) => {
-    if (confirm(`Delete role ${r.name}?`)) router.delete(`/admin/roles/${r.id}`, { preserveScroll: true });
+    const question = r.kind === 'customised'
+        ? `Undo your changes to ${r.name}? Your users on it go back to the standard ${r.name} role.`
+        : `Delete role ${r.name}?`;
+    if (confirm(question)) router.delete(`/admin/roles/${r.id}`, { preserveScroll: true });
+};
+
+const kindBadge = {
+    standard: ['standard', 'bg-gray-100 text-gray-500'],
+    customised: ['customised for your organisation', 'bg-amber-100 text-amber-800'],
+    custom: ['your role', 'bg-brand-50 text-brand-700'],
 };
 </script>
 
@@ -61,6 +70,8 @@ const destroy = (r) => {
         <p class="mb-4 rounded-md border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
             Roles bundle permissions; users receive roles in the Users screen.
             Every module route is gated by these permissions. The <strong>system-admin</strong> role is protected and always has everything.
+            Changes here apply to <strong>your organisation only</strong>: editing a standard role makes your own copy of it,
+            and the standard role stays as it is for everyone else.
         </p>
 
         <div class="grid gap-4 md:grid-cols-2">
@@ -69,10 +80,12 @@ const destroy = (r) => {
                     <h2 class="font-semibold text-gray-800">
                         {{ r.name }}
                         <span v-if="r.is_protected" class="ml-1 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] uppercase text-gray-500">protected</span>
+                        <span v-else class="ml-1 rounded px-1.5 py-0.5 text-[10px] uppercase" :class="kindBadge[r.kind][1]">{{ kindBadge[r.kind][0] }}</span>
                     </h2>
                     <div v-if="!r.is_protected" class="flex gap-2">
                         <RowAction variant="primary" @click="openEdit(r)">Edit</RowAction>
-                        <RowAction variant="danger" @click="destroy(r)">Delete</RowAction>
+                        <RowAction v-if="r.kind === 'customised'" variant="danger" @click="destroy(r)">Undo changes</RowAction>
+                        <RowAction v-else-if="r.kind === 'custom'" variant="danger" @click="destroy(r)">Delete</RowAction>
                     </div>
                 </div>
                 <div class="flex flex-wrap gap-1">
@@ -87,7 +100,11 @@ const destroy = (r) => {
                 <h2 class="mb-4 text-lg font-semibold text-gray-800">{{ editing ? `Edit role: ${editing.name}` : 'New role' }}</h2>
                 <div class="mb-4">
                     <label class="mb-1 block text-sm text-gray-600">Role name</label>
-                    <input v-model="form.name" class="w-full rounded-md border-gray-300 text-sm" required />
+                    <input v-model="form.name" class="w-full rounded-md border-gray-300 text-sm" required
+                        :disabled="editing && editing.kind !== 'custom'" />
+                    <p v-if="editing && editing.kind === 'standard'" class="mt-1 text-xs text-gray-500">
+                        Saving creates your organisation's own copy of this standard role. Other organisations are not affected.
+                    </p>
                     <p v-if="form.errors.name" class="mt-1 text-xs text-red-600">{{ form.errors.name }}</p>
                 </div>
 

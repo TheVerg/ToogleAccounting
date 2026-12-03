@@ -6,6 +6,7 @@ use App\Models\AuditLog;
 use App\Models\Company;
 use App\Models\Employee;
 use App\Models\User;
+use App\Services\RoleCatalog;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -55,7 +56,7 @@ class UserController extends Controller
                         ->values(),
                     'companies' => $u->companies->map(fn ($c) => ['id' => $c->id, 'name' => $c->name]),
                 ]),
-            'roles' => Role::orderBy('name')->pluck('name'),
+            'roles' => array_keys(app(RoleCatalog::class)->roleIdsByName(auth()->user()->tenant_id)),
             'companies' => Company::orderBy('name')->get(['id', 'name']),
             'employees' => Employee::with('company:id,name', 'user:id,name,email')
                 ->whereIn('company_id', $tenantCompanyIds)
@@ -87,7 +88,7 @@ class UserController extends Controller
                 Rule::exists('employees', 'id')->whereIn('company_id', $tenantCompanyIds)],
             'assignments' => ['required', 'array', 'min:1'],
             'assignments.*.company_id' => ['required', 'integer', 'distinct', Rule::in($tenantCompanyIds)],
-            'assignments.*.role' => ['required', 'string', 'exists:roles,name'],
+            'assignments.*.role' => ['required', 'string', Rule::in(array_keys(app(RoleCatalog::class)->roleIdsByName($request->user()->tenant_id)))],
         ]);
         $this->validateEmployeeLink($request, $data['employee_id'] ?? null);
 
@@ -122,7 +123,7 @@ class UserController extends Controller
                 Rule::exists('employees', 'id')->whereIn('company_id', $tenantCompanyIds)],
             'assignments' => ['required', 'array', 'min:1'],
             'assignments.*.company_id' => ['required', 'integer', 'distinct', Rule::in($tenantCompanyIds)],
-            'assignments.*.role' => ['required', 'string', 'exists:roles,name'],
+            'assignments.*.role' => ['required', 'string', Rule::in(array_keys(app(RoleCatalog::class)->roleIdsByName($request->user()->tenant_id)))],
         ]);
         $this->validateEmployeeLink($request, $data['employee_id'] ?? null, $user);
 
@@ -185,7 +186,8 @@ class UserController extends Controller
             ->map(fn ($r) => $describe($r->team_id, $r->name))
             ->sort()->values()->all();
 
-        $roleIds = Role::pluck('id', 'name');
+        // Resolve names to this organisation's roles (its own copies win).
+        $roleIds = app(RoleCatalog::class)->roleIdsByName($user->tenant_id);
 
         DB::table('model_has_roles')
             ->where('model_type', $userType)

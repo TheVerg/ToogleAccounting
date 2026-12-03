@@ -2,6 +2,7 @@
 
 namespace App\Http\Controllers;
 
+use App\Services\RoleCatalog;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -12,20 +13,31 @@ use Spatie\Permission\Models\Permission;
 use Spatie\Permission\Models\Role;
 
 /**
- * Permissions section — system-admin gated. Roles carry sets of
- * permissions; users are assigned roles in the Users screen.
+ * Permissions section, gated by roles.manage (the organisation owner).
+ * Each organisation sees the standard roles plus its own; changing a
+ * standard role gives the organisation its own copy (RoleCatalog), so one
+ * organisation's changes never reach another's staff.
  */
 class RoleController extends Controller
 {
-    public function index(): Response
+    public function __construct(protected RoleCatalog $catalog) {}
+
+    public function index(Request $request): Response
     {
+        $tenantId = $request->user()->tenant_id;
+        $standardNames = Role::whereNull('tenant_id')->pluck('name')->all();
+
         return Inertia::render('Admin/Roles', [
-            'roles' => Role::with('permissions:id,name')->orderBy('name')->get()
-                ->map(fn ($r) => [
+            'roles' => $this->catalog->visibleRoles($tenantId)
+                ->map(fn (Role $r) => [
                     'id' => $r->id,
                     'name' => $r->name,
                     'permissions' => $r->permissions->pluck('name'),
-                    'is_protected' => $r->name === 'system-admin',
+                    'is_protected' => $r->name === RoleCatalog::OWNER_ROLE,
+                    // standard = shared template; customised = this organisation's copy
+                    // of a standard role; custom = created by this organisation.
+                    'kind' => $r->tenant_id === null ? 'standard'
+                        : (in_array($r->name, $standardNames, true) ? 'customised' : 'custom'),
                 ]),
             'allPermissions' => Permission::orderBy('name')->pluck('name'),
         ]);
@@ -33,15 +45,16 @@ class RoleController extends Controller
 
     public function store(Request $request): RedirectResponse
     {
+        $tenantId = $request->user()->tenant_id;
+
         $data = $request->validate([
-            'name' => ['required', 'string', 'max:100', 'unique:roles,name'],
+            'name' => ['required', 'string', 'max:100',
+                Rule::notIn(array_keys($this->catalog->roleIdsByName($tenantId)))],
             'permissions' => ['array'],
             'permissions.*' => ['string', 'exists:permissions,name'],
-        ]);
+        ], ['name.not_in' => 'A role with this name already exists.']);
 
-        // team_id stays null: roles are global definitions, assigned
-        // per company on the Users screen.
-        $role = Role::create(['name' => $data['name'], 'guard_name' => 'web', 'team_id' => null]);
+        $role = $this->catalog->createRole($data['name'], $tenantId);
         $role->syncPermissions($data['permissions'] ?? []);
 
         return back()->with('success', 'Role created.');
@@ -49,28 +62,55 @@ class RoleController extends Controller
 
     public function update(Request $request, Role $role): RedirectResponse
     {
-        abort_if($role->name === 'system-admin', 422, 'The system-admin role cannot be modified.');
+        $tenantId = $request->user()->tenant_id;
+        abort_unless($this->catalog->isVisibleTo($role, $tenantId), 404);
+        abort_if($role->name === RoleCatalog::OWNER_ROLE, 422, 'The system-admin role cannot be modified.');
+
+        $isStandardName = Role::whereNull('tenant_id')->where('name', $role->name)->exists();
+        $otherNames = array_diff(array_keys($this->catalog->roleIdsByName($tenantId)), [$role->name]);
 
         $data = $request->validate([
-            'name' => ['required', 'string', 'max:100', Rule::unique('roles', 'name')->ignore($role->id)],
+            'name' => ['required', 'string', 'max:100', Rule::notIn($otherNames)],
             'permissions' => ['array'],
             'permissions.*' => ['string', 'exists:permissions,name'],
-        ]);
+        ], ['name.not_in' => 'A role with this name already exists.']);
 
-        $role->update(['name' => $data['name']]);
-        $role->syncPermissions($data['permissions'] ?? []);
+        // Standard roles keep their names; a renamed copy would leave the
+        // standard role behind under the old name.
+        abort_if($isStandardName && $data['name'] !== $role->name, 422,
+            'Standard roles cannot be renamed. Create a new role instead.');
 
-        return back()->with('success', 'Role updated.');
+        $editable = $this->catalog->editableFor($role, $tenantId);
+        $editable->update(['name' => $data['name']]);
+        $editable->syncPermissions($data['permissions'] ?? []);
+
+        return back()->with('success', $editable->id === $role->id
+            ? 'Role updated.'
+            : "Role updated for your organisation only. Other organisations keep the standard {$role->name} role.");
     }
 
-    public function destroy(Role $role): RedirectResponse
+    public function destroy(Request $request, Role $role): RedirectResponse
     {
-        abort_if($role->name === 'system-admin', 422, 'The system-admin role cannot be deleted.');
+        $tenantId = $request->user()->tenant_id;
+        abort_unless($this->catalog->isVisibleTo($role, $tenantId), 404);
+        abort_if($role->name === RoleCatalog::OWNER_ROLE, 422, 'The system-admin role cannot be deleted.');
+        abort_if($tenantId !== null && $role->tenant_id === null, 422,
+            'Standard roles are shared by all organisations and cannot be deleted.');
+
+        $standardExists = $role->tenant_id !== null
+            && Role::whereNull('tenant_id')->where('name', $role->name)->exists();
+
+        if ($standardExists) {
+            // Deleting a customised copy puts its users back on the standard role.
+            $this->catalog->deleteOwn($role);
+
+            return back()->with('success', "Your changes to {$role->name} were removed; it is the standard role again.");
+        }
+
         abort_if(
-            DB::table('model_has_roles')->where('role_id', $role->id)->exists(),
+            DB::table(config('permission.table_names.model_has_roles'))->where('role_id', $role->id)->exists(),
             422, 'Role is assigned to users; reassign them first.',
         );
-
         $role->delete();
 
         return back()->with('success', 'Role deleted.');
