@@ -126,4 +126,54 @@ class CompanyCurrenciesTest extends TestCase
             'date' => now()->toDateString(), 'quote_currency' => 'ZAR', 'rate' => 18.5,
         ])->assertSessionHasNoErrors();
     }
+
+    protected function moneyAccounts(string $currency)
+    {
+        return \App\Models\Account::where('company_id', $this->org['company']->id)
+            ->whereIn('subtype', \App\Models\Account::MONEY_SUBTYPES)->where('currency', $currency)->orderBy('code')->get();
+    }
+
+    public function test_enabling_a_currency_adds_cash_and_bank_accounts_in_it(): void
+    {
+        $company = $this->org['company'];
+
+        $this->actingAs($this->org['owner'])
+            ->put("/settings/currencies/companies/{$company->id}", ['codes' => ['ZWG']])
+            ->assertSessionHas('success', fn ($m) => str_contains($m, 'Bank Account (ZWG)'));
+
+        $zwg = $this->moneyAccounts('ZWG');
+        $this->assertSame(['Cash on Hand (ZWG)', 'Bank Account (ZWG)'], $zwg->pluck('name')->all());
+        $this->assertSame(['1001', '1011'], $zwg->pluck('code')->all());
+        $this->assertSame(['cash', 'bank'], $zwg->pluck('subtype')->all());
+
+        // Saving again does not duplicate them; the base keeps its own accounts.
+        $this->actingAs($this->org['owner'])->put("/settings/currencies/companies/{$company->id}", ['codes' => ['ZWG']]);
+        $this->assertCount(2, $this->moneyAccounts('ZWG'));
+        $this->assertCount(3, $this->moneyAccounts('USD'));
+    }
+
+    public function test_switching_a_currency_off_keeps_its_accounts_and_switching_it_back_reuses_them(): void
+    {
+        $company = $this->org['company'];
+        $owner = $this->actingAs($this->org['owner']);
+        $owner->put("/settings/currencies/companies/{$company->id}", ['codes' => ['ZAR']]);
+        $owner->put("/settings/currencies/companies/{$company->id}", ['codes' => []]);
+        $this->assertCount(2, $this->moneyAccounts('ZAR'), 'accounts are never removed');
+
+        $this->moneyAccounts('ZAR')->each->update(['is_active' => false]);
+        $owner->put("/settings/currencies/companies/{$company->id}", ['codes' => ['ZAR']]);
+        $this->assertCount(2, $this->moneyAccounts('ZAR'));
+        $this->assertTrue($this->moneyAccounts('ZAR')->every->is_active, 'reactivated, not duplicated');
+    }
+
+    public function test_an_existing_account_in_the_currency_means_nothing_is_added(): void
+    {
+        $company = $this->org['company'];
+        \App\Models\Account::create(['company_id' => $company->id, 'code' => '1050', 'name' => 'CBZ ZWG',
+            'type' => 'asset', 'subtype' => 'bank', 'currency' => 'ZWG', 'is_active' => true]);
+
+        $this->actingAs($this->org['owner'])->put("/settings/currencies/companies/{$company->id}", ['codes' => ['ZWG']]);
+
+        $this->assertSame(['CBZ ZWG'], $this->moneyAccounts('ZWG')->pluck('name')->all());
+    }
 }

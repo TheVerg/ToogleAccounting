@@ -5,6 +5,7 @@ namespace App\Http\Controllers;
 use App\Models\AuditLog;
 use App\Models\Company;
 use App\Models\Currency;
+use App\Services\ChartOfAccountsService;
 use Illuminate\Http\RedirectResponse;
 use Illuminate\Http\Request;
 use Illuminate\Validation\Rule;
@@ -38,7 +39,7 @@ class CurrencyController extends Controller
     }
 
     /** Set which currencies one company uses. The base currency always stays on. */
-    public function updateCompany(Request $request, Company $company): RedirectResponse
+    public function updateCompany(Request $request, Company $company, ChartOfAccountsService $chart): RedirectResponse
     {
         abort_unless($this->canManage($request), 403);
 
@@ -59,7 +60,11 @@ class CurrencyController extends Controller
             AuditLog::record('currencies_changed', $company, ['currencies' => ['old' => $before, 'new' => $after]]);
         }
 
-        return back()->with('success', $company->name.' now uses '.implode(', ', $after).'.');
+        // Each currency gets its own cash and bank accounts in the chart.
+        $accounts = $chart->ensureCurrencyAccounts($company);
+
+        return back()->with('success', $company->name.' now uses '.implode(', ', $after).'.'
+            .($accounts ? ' Added to the chart of accounts: '.implode(', ', $accounts).'.' : ''));
     }
 
     /** Platform admin: add a currency to the shared register. */

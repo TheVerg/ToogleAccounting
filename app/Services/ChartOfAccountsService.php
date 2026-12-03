@@ -139,6 +139,73 @@ class ChartOfAccountsService
     }
 
     /**
+     * Give every currency the company trades in its own cash and bank
+     * accounts. Payments, expenses, loans and dividends take the currency of
+     * the account they go through, so a currency without a money account
+     * cannot actually be paid or received in.
+     *
+     * Idempotent: a currency that already has an active money account is
+     * left alone; one whose accounts were deactivated gets them back; only
+     * otherwise are "Cash on Hand (ZWG)" and "Bank Account (ZWG)" created,
+     * on the next free codes after 1000 and 1010. Switching a currency off
+     * never removes accounts (they may hold balances).
+     *
+     * @return string[] names of accounts created or reactivated
+     */
+    public function ensureCurrencyAccounts(Company $company): array
+    {
+        $changed = [];
+
+        foreach ($company->enabledCurrencyCodes() as $currency) {
+            $money = Account::where('company_id', $company->id)
+                ->whereIn('subtype', Account::MONEY_SUBTYPES)
+                ->where('currency', $currency);
+
+            if ((clone $money)->where('is_active', true)->exists()) {
+                continue;
+            }
+            if ((clone $money)->exists()) {
+                foreach ((clone $money)->get() as $account) {
+                    $account->update(['is_active' => true]);
+                    $changed[] = $account->name;
+                }
+                continue;
+            }
+
+            foreach ([['cash', 'Cash on Hand', 1000], ['bank', 'Bank Account', 1010]] as [$subtype, $name, $from]) {
+                $account = Account::create([
+                    'company_id' => $company->id,
+                    'code' => $this->nextFreeCode($company, $from),
+                    'name' => "{$name} ({$currency})",
+                    'type' => 'asset',
+                    'subtype' => $subtype,
+                    'currency' => $currency,
+                    'is_system' => false,
+                    'is_active' => true,
+                    'statement_group' => 'Current Assets',
+                    'statement_line' => 'Cash and cash equivalents',
+                ]);
+                $changed[] = $account->name;
+            }
+        }
+
+        return $changed;
+    }
+
+    /** First unused code after $from within the cash-and-bank range (1000-1099). */
+    protected function nextFreeCode(Company $company, int $from): string
+    {
+        $used = Account::where('company_id', $company->id)->pluck('code')->all();
+        foreach ([...range($from + 1, 1099), ...range(1001, $from)] as $code) {
+            if (! in_array((string) $code, $used, true)) {
+                return (string) $code;
+            }
+        }
+
+        throw new \RuntimeException('No free account code left between 1000 and 1099 for '.$company->name.'.');
+    }
+
+    /**
      * Ensure the payroll liability accounts exist (for companies whose
      * chart was seeded before payroll). Idempotent.
      */

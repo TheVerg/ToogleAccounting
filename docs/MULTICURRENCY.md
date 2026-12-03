@@ -153,3 +153,8 @@ closing rate. Deferred to last — proper accounting, but most SME value comes e
   currency, plus any other currency with documents in the period), registration and the
   company base-currency picker.
 - Tax rates do not vary by currency; the Tax Rates page shows the currencies they apply to.
+- Turning a currency on (Settings › Currencies) runs `ChartOfAccountsService::ensureCurrencyAccounts()`:
+  if the company has no active cash/bank/petty-cash account in that currency it reactivates
+  deactivated ones, otherwise creates "Cash on Hand (XXX)" and "Bank Account (XXX)" on the next
+  free codes after 1000 and 1010. Switching a currency off never removes accounts. Migration
+  `2026_12_03_140000` did the same for currencies already enabled.
