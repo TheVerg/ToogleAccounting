@@ -179,5 +179,11 @@ Reporting › Currency Exposure (`/statements/currency-exposure`, `ReportService
 as at a date and per transaction currency, from the ledger: cash & bank, receivables, payables, tax owed
 and loans owed (in that currency), the net position, its book value in base (including posted
 revaluations), its value at the rate on the date, and the difference not yet recognised. Only the base
-columns are totalled. A currency with no rate on file shows "no rate" instead of failing. Next: a
-currency view of the cash flow.
+columns are totalled. A currency with no rate on file shows "no rate" instead of failing.
+
+## Cash flow in one currency (2026-12-03)
+
+The cash flow joins the trial balance, P&L and balance sheet in `CURRENCY_VIEW_TYPES`: "ZWG
+transactions only" covers money accounts held in ZWG, at ZWG amounts. Any entry that also moves money
+in another currency (a bank conversion, with or without an exchange gain/loss line) appears under a
+separate "Currency conversions" section; the official cash flow has no such section and is unchanged.

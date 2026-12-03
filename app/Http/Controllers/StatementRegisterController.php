@@ -86,7 +86,7 @@ class StatementRegisterController extends ReportController
         $currency = strtoupper((string) ($data['currency'] ?? '')) ?: null;
         if ($currency) {
             if (! in_array($data['type'], StatementSnapshotService::CURRENCY_VIEW_TYPES, true)) {
-                return back()->withErrors(['currency' => 'Only the trial balance, profit & loss and balance sheet can be shown in one currency.']);
+                return back()->withErrors(['currency' => 'Only the trial balance, profit & loss, balance sheet and cash flow can be shown in one currency.']);
             }
             if (! in_array($currency, $this->reports->lineCurrencies($ids), true)) {
                 return back()->withErrors(['currency' => "There are no {$currency} transactions in this scope."]);

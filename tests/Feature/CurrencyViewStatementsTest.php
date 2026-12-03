@@ -210,7 +210,7 @@ class CurrencyViewStatementsTest extends TestCase
         ], $this->user->id);
 
         $this->actingAs($this->user)->post('/statements/register', [
-            'type' => 'cash-flow', 'scope' => 'current', 'currency' => 'ZWG', 'to' => '2026-06-30',
+            'type' => 'tax-summary', 'scope' => 'current', 'currency' => 'ZWG', 'to' => '2026-06-30',
         ])->assertSessionHasErrors('currency');
 
         $this->actingAs($this->user)->post('/statements/register', [
@@ -394,5 +394,48 @@ class CurrencyViewStatementsTest extends TestCase
         $this->assertNull($zwg['rate']);
         $this->assertNull($zwg['unrecognised']);
         $this->assertNull($r['totals']['value_at_rate']);
+    }
+
+    public function test_a_currency_view_of_the_cash_flow_shows_conversions_separately(): void
+    {
+        $acc = app(AccountingService::class);
+        $this->rate('2026-01-01', 25);
+        $acc->recordEquityTransaction($this->company, [
+            'type' => 'contribution', 'date' => '2026-01-02', 'owner_name' => 'Owner',
+            'amount' => 1000, 'money_account_id' => $this->usdBank->id,
+        ], $this->user->id);
+        // Buy ZWG 2,400 with USD 100 at the bank.
+        $acc->recordPayment($this->company, [
+            'kind' => 'transfer', 'date' => '2026-01-10', 'amount' => 100,
+            'from_account_id' => $this->usdBank->id, 'to_account_id' => $this->zwgBank->id, 'to_amount' => 2400,
+        ], $this->user->id);
+        // Collect a ZWG 5,000 invoice into the ZWG bank.
+        $invoice = $this->issueZwgInvoice(5000, '2026-01-12');
+        $acc->recordInvoicePayment($invoice->fresh('company'), [
+            'date' => '2026-01-15', 'amount' => 5000, 'deposit_account_id' => $this->zwgBank->id,
+        ], $this->user->id);
+
+        $reports = app(ReportService::class);
+        $zwg = $reports->cashFlow([$this->company->id], '2026-01-01', '2026-01-31', 'ZWG');
+        $this->assertSame('ZWG', $zwg['currency']);
+        $this->assertSame(5000.0, $zwg['sections']['operating']['inflows'], 'the customer receipt');
+        $this->assertSame(2400.0, $zwg['sections']['conversions']['inflows'], 'ZWG bought with USD');
+        $this->assertSame(0.0, $zwg['sections']['financing']['inflows'], 'the owner put in USD, not ZWG');
+        $this->assertSame(7400.0, $zwg['closing_balance']);
+
+        $usd = $reports->cashFlow([$this->company->id], '2026-01-01', '2026-01-31', 'USD');
+        $this->assertSame(1000.0, $usd['sections']['financing']['inflows']);
+        $this->assertSame(100.0, $usd['sections']['conversions']['outflows'], 'USD spent buying ZWG');
+        $this->assertSame(900.0, $usd['closing_balance']);
+
+        // The official cash flow has no conversions section and is unchanged.
+        $this->assertArrayNotHasKey('conversions', $reports->cashFlow([$this->company->id], '2026-01-01', '2026-01-31')['sections']);
+
+        // And it can be generated as a statement.
+        $this->actingAs($this->user)->post('/statements/register', [
+            'type' => 'cash-flow', 'scope' => 'current', 'currency' => 'ZWG', 'from' => '2026-01-01', 'to' => '2026-01-31',
+        ])->assertSessionHasNoErrors();
+        $lines = collect(FinancialStatement::latest('id')->firstOrFail()->lines);
+        $this->assertEquals([2400, 0, 2400], $lines->firstWhere('name', 'Currency conversions')['values']);
     }
 }

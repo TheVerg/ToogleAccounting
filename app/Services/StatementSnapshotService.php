@@ -15,7 +15,7 @@ class StatementSnapshotService
     public function __construct(protected ReportService $reports) {}
 
     /** Statement types that can be generated as one currency's own books. */
-    public const CURRENCY_VIEW_TYPES = ['trial-balance', 'profit-loss', 'balance-sheet'];
+    public const CURRENCY_VIEW_TYPES = ['trial-balance', 'profit-loss', 'balance-sheet', 'cash-flow'];
 
     /** Statement types that can be laid out with a column per currency. */
     public const BY_CURRENCY_TYPES = ['trial-balance', 'profit-loss'];
@@ -36,7 +36,7 @@ class StatementSnapshotService
             'trial-balance' => $this->trialBalance($companyIds, $from, $to, $currency),
             'profit-loss' => $this->profitLoss($companyIds, $from, $to, $company, $currency),
             'balance-sheet' => $this->balanceSheet($companyIds, $to, $company, $currency),
-            'cash-flow' => $this->cashFlow($companyIds, $from, $to),
+            'cash-flow' => $this->cashFlow($companyIds, $from, $to, $currency),
             'tax-summary' => $this->taxSummary($companyIds, $from, $to),
             'ratios' => $this->ratios($companyIds, $from, $to, $company),
             'budget-vs-actual' => $this->budgetVsActual($company, (int) substr($to, 0, 4)),
@@ -223,12 +223,12 @@ class StatementSnapshotService
         return ['columns' => ['Amount'], 'lines' => $lines];
     }
 
-    protected function cashFlow(array $ids, ?string $from, string $to): array
+    protected function cashFlow(array $ids, ?string $from, string $to, ?string $currency = null): array
     {
-        $r = $this->reports->cashFlow($ids, $from, $to);
+        $r = $this->reports->cashFlow($ids, $from, $to, $currency);
         $lines = [];
         foreach ($r['sections'] as $key => $s) {
-            $label = is_string($key) ? ucfirst($key) : ($s['label'] ?? 'Section');
+            $label = $s['label'] ?? (is_string($key) ? ucfirst($key) : 'Section');
             $in = (float) ($s['inflows'] ?? 0);
             $out = (float) ($s['outflows'] ?? 0);
             $lines[] = $this->line('', $label, [$in, $out, $s['net'] ?? round($in - $out, 2)], 0, 'line');

@@ -430,9 +430,20 @@ class ReportService
      * Direct-method cash flow: every posted line hitting a money account,
      * classified by the counterpart accounts on the same entry.
      */
-    public function cashFlow(array $companyIds, ?string $from, ?string $to): array
+    /**
+     * Direct-method cash flow. With $currency it is that currency's own cash
+     * flow: only money accounts held in it, at transaction amounts,
+     * unconverted. Money exchanged with another currency (buying ZWG with
+     * USD) is real cash for this currency, so it is shown as its own
+     * "Currency conversions" section rather than skipped as a transfer.
+     */
+    public function cashFlow(array $companyIds, ?string $from, ?string $to, ?string $currency = null): array
     {
         $eliminate = $this->shouldEliminate($companyIds);
+        $currency = $currency ? strtoupper($currency) : null;
+        [$debit, $credit] = $currency ? ['currency_debit', 'currency_credit'] : ['debit', 'credit'];
+        $isMoney = fn ($l) => in_array($l->acc_subtype, self::MONEY_SUBTYPES, true)
+            && ($currency === null || $l->currency === $currency);
 
         $lines = DB::table('journal_lines as jl')
             ->join('journal_entries as je', 'je.id', '=', 'jl.journal_entry_id')
@@ -450,20 +461,34 @@ class ReportService
             'investing' => ['inflows' => 0.0, 'outflows' => 0.0],
             'financing' => ['inflows' => 0.0, 'outflows' => 0.0],
         ];
+        if ($currency) {
+            $sections['conversions'] = ['inflows' => 0.0, 'outflows' => 0.0, 'label' => 'Currency conversions'];
+        }
 
         foreach ($byEntry as $entryLines) {
-            $moneyLines = $entryLines->filter(fn ($l) => in_array($l->acc_subtype, self::MONEY_SUBTYPES, true));
+            $moneyLines = $entryLines->filter($isMoney);
             if ($moneyLines->isEmpty()) {
                 continue;
             }
+            $net = round($moneyLines->sum($debit) - $moneyLines->sum($credit), 2);
+            if ($net == 0.0) {
+                continue; // transfer within the same currency, or a revaluation
+            }
+
+            // Money moving in another currency in the same entry means value was
+            // exchanged between currencies (a bank conversion, which may also
+            // carry an exchange gain/loss line).
+            $exchanged = $currency !== null && $entryLines->contains(fn ($l) => in_array($l->acc_subtype, self::MONEY_SUBTYPES, true)
+                && $l->currency !== $currency);
+            if ($exchanged) {
+                $sections['conversions'][$net > 0 ? 'inflows' : 'outflows'] += abs($net);
+
+                continue;
+            }
+
             $others = $entryLines->reject(fn ($l) => in_array($l->acc_subtype, self::MONEY_SUBTYPES, true));
             if ($others->isEmpty()) {
                 continue; // pure transfer between money accounts
-            }
-
-            $net = round($moneyLines->sum('debit') - $moneyLines->sum('credit'), 2);
-            if ($net == 0.0) {
-                continue;
             }
 
             // Skip intercompany flows in consolidated view (they cancel out).
@@ -491,11 +516,12 @@ class ReportService
         $netChange = 0.0;
         foreach ($sections as $name => $s) {
             $net = round($s['inflows'] - $s['outflows'], 2);
-            $result[$name] = [
+            $result[$name] = array_filter([
                 'inflows' => round($s['inflows'], 2),
                 'outflows' => round($s['outflows'], 2),
                 'net' => $net,
-            ];
+                'label' => $s['label'] ?? null,
+            ], fn ($v) => $v !== null);
             $netChange += $net;
         }
 
@@ -508,12 +534,14 @@ class ReportService
                 ->whereIn('je.status', ['posted', 'reversed'])
                 ->whereIn('je.company_id', $companyIds)
                 ->whereIn('a.subtype', self::MONEY_SUBTYPES)
+                ->when($currency, fn ($q) => $q->where('jl.currency', $currency))
                 ->whereDate('je.date', '<', $from)
-                ->selectRaw('COALESCE(SUM(jl.debit - jl.credit), 0) as bal')
+                ->selectRaw("COALESCE(SUM(jl.{$debit} - jl.{$credit}), 0) as bal")
                 ->value('bal');
         }
 
         return [
+            'currency' => $currency,
             'sections' => $result,
             'net_change' => round($netChange, 2),
             'opening_balance' => round($opening, 2),
