@@ -95,7 +95,7 @@ const nav = computed(() => [
         items: [
             { label: 'Chart of Accounts', href: '/accounts', icon: 'accounts', show: canDo('accounts.view') },
             { label: 'Opening Balances', href: '/settings/opening-balances', icon: 'journal', show: user.value?.is_system_admin === true },
-            { label: 'Fiscalisation', href: '/settings/fiscalisation', icon: 'taxes', show: user.value?.is_system_admin === true },
+            { label: 'Fiscalisation', href: '/settings/fiscalisation', icon: 'taxes', show: user.value?.is_system_admin === true || canDo('invoices.view') },
             { label: 'Contacts', href: '/contacts', icon: 'contacts', show: canDo('contacts.view') },
             { label: 'Shareholders', href: '/shareholders', icon: 'users', show: canDo('equity.view') },
             { label: 'Tax Rates', href: '/taxes/rates', icon: 'taxes', show: canDo('taxes.manage') },

@@ -3,7 +3,9 @@
 namespace App\Models;
 
 use App\Models\Concerns\Auditable;
+use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Casts\Attribute;
+use Illuminate\Support\Carbon;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
@@ -20,13 +22,15 @@ class FiscalDevice extends Model
     use Auditable;
 
     /** Never write key material to the audit trail. */
-    protected array $auditExcluded = ['private_key', 'certificate', 'config'];
+    /** Never write key material to the audit trail; auto-close outcomes are operational noise. */
+    protected array $auditExcluded = ['private_key', 'certificate', 'config', 'auto_close_error', 'auto_close_failed_at'];
 
     protected $fillable = [
         'company_id', 'device_id', 'serial_no', 'model_name', 'model_version',
         'environment', 'status', 'certificate', 'private_key',
         'certificate_valid_until', 'config',
         'last_fiscal_day_no', 'last_receipt_global_no', 'last_receipt_hash',
+        'auto_close_enabled', 'auto_close_time', 'auto_close_error', 'auto_close_failed_at',
     ];
 
     protected $hidden = ['private_key', 'certificate'];
@@ -34,7 +38,50 @@ class FiscalDevice extends Model
     protected $casts = [
         'config' => 'array',
         'certificate_valid_until' => 'date',
+        'auto_close_enabled' => 'boolean',
+        'auto_close_failed_at' => 'datetime',
     ];
+
+    /** ZIMRA's limit on how long a fiscal day may stay open (GetConfig taxPayerDayMaxHrs). */
+    public function dayMaxHours(): int
+    {
+        return (int) ($this->config['taxPayerDayMaxHrs'] ?? 24);
+    }
+
+    /** How long before that limit ZIMRA wants the taxpayer reminded (taxpayerDayEndNotificationHrs). */
+    public function dayEndWarningHours(): int
+    {
+        return (int) ($this->config['taxpayerDayEndNotificationHrs'] ?? 2);
+    }
+
+    /**
+     * The most recent close time that has already passed, in the FDMS
+     * timezone: today's if it is past it, otherwise yesterday's.
+     */
+    public function lastAutoCloseCutoff(?CarbonInterface $now = null): Carbon
+    {
+        $tz = config('services.fdms.timezone', 'Africa/Harare');
+        $now = Carbon::instance($now ?? now())->setTimezone($tz);
+        [$hour, $minute] = array_map('intval', explode(':', $this->auto_close_time ?: '23:30'));
+        $cutoff = $now->copy()->setTime($hour, $minute);
+
+        return $cutoff->greaterThan($now) ? $cutoff->subDay() : $cutoff;
+    }
+
+    /**
+     * An open day is due for automatic close once a close time has passed
+     * since it opened, so a day opened after tonight's close time waits for
+     * tomorrow's (under 24 hours, ZIMRA's limit). A day left open longer,
+     * e.g. while automatic close was off, has passed a close time and is due.
+     */
+    public function isAutoCloseDue(FiscalDay $day, ?CarbonInterface $now = null): bool
+    {
+        if (! $this->auto_close_enabled || $day->status !== 'open') {
+            return false;
+        }
+
+        return $day->openedAtLocal()->lessThan($this->lastAutoCloseCutoff($now));
+    }
 
     /** The private key is encrypted at rest and never leaves the server. */
     protected function privateKey(): Attribute

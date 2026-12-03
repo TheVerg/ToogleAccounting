@@ -3,13 +3,28 @@ import AppLayout from '@/Layouts/AppLayout.vue';
 import Modal from '@/Components/Modal.vue';
 import RowAction from '@/Components/RowAction.vue';
 import { Head, router, useForm } from '@inertiajs/vue3';
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import { money, fmtDate } from '@/lib/helpers';
 
 const props = defineProps({
     device: Object,
     recentReceipts: Array,
+    canManage: Boolean,
 });
+
+// Automatic close is the organisation owner's per-company choice.
+const autoClose = useForm({
+    auto_close_enabled: props.device?.auto_close_enabled ?? true,
+    auto_close_time: props.device?.auto_close_time ?? '23:30',
+});
+const autoCloseChanged = computed(() =>
+    autoClose.auto_close_enabled !== props.device?.auto_close_enabled
+    || (autoClose.auto_close_enabled && autoClose.auto_close_time !== props.device?.auto_close_time));
+const saveAutoClose = () => autoClose.put('/settings/fiscalisation/auto-close', { preserveScroll: true });
+
+// ZIMRA lets a fiscal day stay open for day_max_hours (24); warn from day_warning_hours (22).
+const dayOverdue = computed(() => props.device?.open_day
+    && props.device.open_day.hours_open >= props.device.day_warning_hours);
 
 const showRegister = ref(false);
 
@@ -42,7 +57,7 @@ const statusBadge = {
     invalid: 'bg-red-100 text-red-800',
 };
 
-const canAcknowledge = (r) => ['failed', 'invalid'].includes(r.status) && !r.alert_acknowledged_at;
+const canAcknowledge = (r) => props.canManage && ['failed', 'invalid'].includes(r.status) && !r.alert_acknowledged_at;
 
 // Acknowledging silences fdms:monitor for a receipt that has been triaged; the
 // receipt itself is untouched, so a later successful retry still clears it.
@@ -59,7 +74,7 @@ const acknowledge = (r) => {
         <template #title>ZIMRA Fiscalisation</template>
         <template #actions>
             <button
-                v-if="!device || device.status !== 'active'"
+                v-if="canManage && (!device || device.status !== 'active')"
                 class="rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700"
                 @click="showRegister = true"
             >
@@ -99,26 +114,70 @@ const acknowledge = (r) => {
                 </div>
                 <div class="rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
                     <p class="mb-2 text-xs font-semibold uppercase tracking-widest text-slate-400">Fiscal day</p>
+                    <p class="mb-2 text-sm" :class="device.auto_close_enabled ? 'text-green-700' : 'text-amber-700'">
+                        <template v-if="device.auto_close_enabled">
+                            Closes automatically every day at <span class="font-semibold">{{ device.auto_close_time }}</span>
+                        </template>
+                        <template v-else>
+                            Manual close: close the day within {{ device.day_max_hours }} hours of it opening
+                        </template>
+                    </p>
                     <template v-if="device.open_day">
                         <p class="text-sm text-gray-700">
                             Day <span class="font-semibold">#{{ device.open_day.fiscal_day_no }}</span> open
                             · {{ device.open_day.receipt_counter }} receipt(s)
                         </p>
-                        <p class="mt-1 text-xs text-gray-400">Opened {{ fmtDate(device.open_day.opened_at) }}</p>
-                        <button class="mt-3 rounded-md bg-brand-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-brand-700" @click="closeDay">
-                            Close day (submit Z-report)
+                        <p class="mt-1 text-xs text-gray-400">
+                            Opened {{ device.open_day.opened_at }} · open {{ device.open_day.hours_open }} h
+                        </p>
+                        <p v-if="dayOverdue" class="mt-2 rounded-md bg-red-50 px-2 py-1 text-xs font-medium text-red-700">
+                            This day has been open {{ device.open_day.hours_open }} hours. ZIMRA allows
+                            {{ device.day_max_hours }}: close it now.
+                        </p>
+                        <button v-if="canManage" class="mt-3 rounded-md bg-brand-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-brand-700" @click="closeDay">
+                            {{ device.auto_close_enabled ? 'Close now' : 'Close day (submit Z-report)' }}
                         </button>
                     </template>
                     <template v-else>
-                        <p class="text-sm text-gray-500">No fiscal day open. A day opens automatically with the first invoice, or open one now.</p>
-                        <button class="mt-3 rounded-md border border-brand-600 bg-white px-3 py-1.5 text-sm font-medium text-brand-700 hover:bg-brand-50" @click="openDay">
+                        <p class="text-sm text-gray-500">No fiscal day open. A day opens automatically with the first invoice<template v-if="canManage">, or open one now</template>.</p>
+                        <button v-if="canManage" class="mt-3 rounded-md border border-brand-600 bg-white px-3 py-1.5 text-sm font-medium text-brand-700 hover:bg-brand-50" @click="openDay">
                             Open day
                         </button>
                     </template>
-                    <button class="mt-3 ml-2 rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50" @click="syncStatus">
+                    <button v-if="canManage" class="mt-3 ml-2 rounded-md border border-gray-300 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:bg-gray-50" @click="syncStatus">
                         Refresh ZIMRA status
                     </button>
                 </div>
+            </div>
+
+            <div v-if="device.auto_close_error" class="mb-6 rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800">
+                <p class="font-semibold">The automatic close could not run<template v-if="device.auto_close_failed_at"> ({{ device.auto_close_failed_at }})</template>.</p>
+                <p class="mt-1">{{ device.auto_close_error }}</p>
+                <p class="mt-1 text-xs text-red-700">The day stays open until this is resolved. It will try again every few minutes, or use Close now once the receipts below are fixed.</p>
+            </div>
+
+            <div v-if="canManage" class="mb-6 rounded-lg border border-slate-200 bg-white p-5 shadow-sm">
+                <p class="mb-3 text-xs font-semibold uppercase tracking-widest text-slate-400">Automatic close</p>
+                <form class="flex flex-wrap items-end gap-4" @submit.prevent="saveAutoClose">
+                    <label class="flex items-center gap-2 text-sm text-gray-700">
+                        <input v-model="autoClose.auto_close_enabled" type="checkbox" class="rounded border-gray-300 text-brand-600" />
+                        Close the fiscal day automatically
+                    </label>
+                    <div v-if="autoClose.auto_close_enabled">
+                        <label class="mb-1 block text-xs text-gray-500">Every day at</label>
+                        <input v-model="autoClose.auto_close_time" type="time" class="rounded-md border-gray-300 text-sm" required />
+                        <p v-if="autoClose.errors.auto_close_time" class="mt-1 text-xs text-red-600">{{ autoClose.errors.auto_close_time }}</p>
+                    </div>
+                    <button type="submit" :disabled="!autoCloseChanged || autoClose.processing"
+                        class="rounded-md bg-brand-600 px-4 py-2 text-sm font-medium text-white hover:bg-brand-700 disabled:opacity-50">
+                        Save
+                    </button>
+                </form>
+                <p class="mt-3 max-w-3xl text-xs text-gray-500">
+                    ZIMRA requires each fiscal day to be closed within {{ device.day_max_hours }} hours of opening.
+                    The automatic close is skipped while any receipt is still pending, failed or invalid, so the
+                    day's totals sent to ZIMRA are always complete. Times are Harare time.
+                </p>
             </div>
 
             <div class="overflow-x-auto rounded-lg bg-white shadow-sm">
@@ -170,8 +229,12 @@ const acknowledge = (r) => {
         </template>
 
         <p v-else class="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
-            No fiscal device registered. Register with ZIMRA on the FDMS portal to obtain a Device ID
-            and Activation Key, then enter them here. Use the <strong>test</strong> environment first.
+            No fiscal device registered.
+            <template v-if="canManage">
+                Register with ZIMRA on the FDMS portal to obtain a Device ID and Activation Key, then
+                enter them here. Use the <strong>test</strong> environment first.
+            </template>
+            <template v-else>The organisation owner registers the company's ZIMRA device here.</template>
         </p>
 
         <Modal :show="showRegister" @close="showRegister = false">

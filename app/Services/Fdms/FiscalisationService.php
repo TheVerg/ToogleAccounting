@@ -267,7 +267,9 @@ class FiscalisationService
         $signString = $this->signer->closeDaySignString(
             (int) $device->device_id,
             $day->fiscal_day_no,
-            $day->opened_at->timezone(config('services.fdms.timezone'))->format('Y-m-d'),
+            // opened_at holds FDMS-local wall time; converting it from
+            // APP_TIMEZONE would shift a late-evening day onto the next date.
+            $day->openedAtLocal()->format('Y-m-d'),
             $counters,
         );
 
@@ -298,6 +300,9 @@ class FiscalisationService
             'counters' => $payload['fiscalDayCounters'],
             'error' => null,
         ]);
+        // A successful close (automatic or manual) clears any earlier
+        // automatic-close failure shown on the Fiscalisation page.
+        $device->update(['auto_close_error' => null, 'auto_close_failed_at' => null]);
 
         return $day->fresh();
     }

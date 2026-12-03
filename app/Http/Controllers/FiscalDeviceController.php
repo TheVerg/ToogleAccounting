@@ -23,14 +23,19 @@ class FiscalDeviceController extends Controller
 {
     public function index(Request $request): Response
     {
-        abort_unless($request->user()->isSystemAdmin(), 403);
-        $company = $request->user()->currentCompany;
+        // Owners (the organisation's system-admin) manage the device; staff who
+        // work with invoices may look, so they can see how the day is closed.
+        $user = $request->user();
+        abort_unless($user->isSystemAdmin() || $user->can('invoices.view'), 403);
+        $company = $user->currentCompany;
 
         $device = FiscalDevice::where('company_id', $company->id)
             ->orderByDesc('id')
             ->first();
+        $openDay = $device?->openDay();
 
         return Inertia::render('Admin/Fiscalisation', [
+            'canManage' => $user->isSystemAdmin(),
             'device' => $device ? [
                 'id' => $device->id,
                 'device_id' => $device->device_id,
@@ -45,7 +50,18 @@ class FiscalDeviceController extends Controller
                 'taxes' => $device->config['applicableTaxes'] ?? [],
                 'last_fiscal_day_no' => $device->last_fiscal_day_no,
                 'last_receipt_global_no' => $device->last_receipt_global_no,
-                'open_day' => $device->openDay()?->only(['fiscal_day_no', 'opened_at', 'receipt_counter']),
+                'open_day' => $openDay ? [
+                    'fiscal_day_no' => $openDay->fiscal_day_no,
+                    'opened_at' => $openDay->openedAtLocal()->format('Y-m-d H:i'),
+                    'receipt_counter' => $openDay->receipt_counter,
+                    'hours_open' => $openDay->hoursOpen(),
+                ] : null,
+                'auto_close_enabled' => (bool) $device->auto_close_enabled,
+                'auto_close_time' => $device->auto_close_time,
+                'auto_close_error' => $device->auto_close_error,
+                'auto_close_failed_at' => $device->auto_close_failed_at?->toDateTimeString(),
+                'day_max_hours' => $device->dayMaxHours(),
+                'day_warning_hours' => $device->dayMaxHours() - $device->dayEndWarningHours(),
             ] : null,
             'recentReceipts' => $device
                 ? FiscalReceipt::where('fiscal_device_id', $device->id)
@@ -93,6 +109,35 @@ class FiscalDeviceController extends Controller
         return back()->with('success',
             'Fiscal device '.$device->device_id.' registered for '
             .($device->config['taxPayerName'] ?? $company->name).'. Invoices will now be fiscalised.');
+    }
+
+    /**
+     * The organisation owner's per-company choice: close the fiscal day
+     * automatically at a set time, or close it by hand. The change is
+     * recorded in the audit trail by the Auditable model trait.
+     */
+    public function updateAutoClose(Request $request): RedirectResponse
+    {
+        abort_unless($request->user()->isSystemAdmin(), 403);
+
+        $device = FiscalDevice::where('company_id', $request->user()->current_company_id)
+            ->orderByDesc('id')
+            ->first();
+        abort_unless($device !== null, 422, 'No fiscal device is registered for this company.');
+
+        $data = $request->validate([
+            'auto_close_enabled' => ['required', 'boolean'],
+            'auto_close_time' => ['required_if:auto_close_enabled,true', 'nullable', 'date_format:H:i'],
+        ]);
+
+        $device->update([
+            'auto_close_enabled' => (bool) $data['auto_close_enabled'],
+            'auto_close_time' => $data['auto_close_time'] ?? $device->auto_close_time,
+        ]);
+
+        return back()->with('success', $device->auto_close_enabled
+            ? "The fiscal day will now close automatically every day at {$device->auto_close_time}."
+            : 'Automatic close is off. Close the fiscal day yourself within '.$device->dayMaxHours().' hours of it opening.');
     }
 
     /**

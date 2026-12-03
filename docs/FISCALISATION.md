@@ -35,8 +35,8 @@ Depends on: **multi-currency Phase A** (built) — see [MULTICURRENCY.md](MULTIC
   tax-exclusive; invoices without VAT use the device's exempt tax ID.
 - **Operational hardening (2026-08-05)**: `fdms:monitor` detects certificate expiry,
   stalled/failed/invalid receipts and a stalled database queue, with optional email;
-  `fdms:auto-close` provides opt-in scheduled closure while retaining the service's
-  pending/failed/invalid receipt gate. Both are scheduled in `routes/console.php`.
+  `fdms:auto-close` provides scheduled closure (now per company, see below) while
+  retaining the service's pending/failed/invalid receipt gate. Both are scheduled in `routes/console.php`.
   The auto-close cutoff runs in `services.fdms.timezone`, not the app timezone —
   `APP_TIMEZONE` defaults to UTC, so an uncorrected 23:30 cutoff fired at 01:30
   Harare and closed the following fiscal day.
@@ -46,6 +46,20 @@ Depends on: **multi-currency Phase A** (built) — see [MULTICURRENCY.md](MULTIC
   a mandatory reason (recorded on the receipt and in the audit log). Acknowledging
   never alters the receipt or the hash chain — a later successful retry clears the
   failure on its own. Long lists collapse to the first 10 plus a count.
+- **Per-company automatic close (2026-12-03)**: automatic close is now each
+  company's own setting (`fiscal_devices.auto_close_enabled` / `auto_close_time`),
+  changed on Settings → Fiscalisation by the organisation owner (`system-admin`,
+  the role a tenant's registering owner receives); changes are audit-logged.
+  Staff with `invoices.view` can open the page read-only. New devices start from
+  `FDMS_AUTO_CLOSE_ENABLED` (default **on**) and `FDMS_AUTO_CLOSE_TIME` (23:30).
+  `fdms:auto-close` runs every five minutes and closes a device's open day once a
+  close time has passed since the day opened (Harare time; a day opened after
+  tonight's time waits for tomorrow's, still within ZIMRA's 24 hours). A close
+  blocked by pending/failed/invalid receipts is stored on the device
+  (`auto_close_error`) and shown on the page until a later close succeeds. The
+  page shows "Closes automatically at HH:MM", or for manual close a warning once
+  an open day reaches `taxPayerDayMaxHrs − taxpayerDayEndNotificationHrs` (22 h).
+  Verified against the FDMS test API: day 2 closed automatically, `FiscalDayClosed`.
 
 ## Remaining human tasks (before production)
 

@@ -61,7 +61,10 @@ return [
         'certificate_warning_days' => (int) env('FDMS_CERTIFICATE_WARNING_DAYS', 30),
         'pending_warning_minutes' => (int) env('FDMS_PENDING_WARNING_MINUTES', 15),
         'alert_email' => env('FDMS_ALERT_EMAIL'),
-        'auto_close_enabled' => env('FDMS_AUTO_CLOSE_ENABLED', false),
+        // Defaults for a newly registered device only. After that each
+        // company's owner switches automatic close on/off and sets its time
+        // on the Fiscalisation page (stored on fiscal_devices).
+        'auto_close_enabled' => (bool) env('FDMS_AUTO_CLOSE_ENABLED', true),
         'auto_close_time' => env('FDMS_AUTO_CLOSE_TIME', '23:30'),
     ],
 

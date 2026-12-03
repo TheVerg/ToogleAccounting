@@ -35,6 +35,15 @@ class DeviceRegistrationService
             ],
         );
 
+        // A brand-new device starts from the platform defaults; re-registering
+        // keeps whatever the company's owner already chose.
+        if ($device->wasRecentlyCreated) {
+            $device->update([
+                'auto_close_enabled' => (bool) config('services.fdms.auto_close_enabled', true),
+                'auto_close_time' => config('services.fdms.auto_close_time', '23:30'),
+            ]);
+        }
+
         // Confirmation + operating data: taxpayer name/TIN/branch, the
         // applicable taxes as ZIMRA knows them, and the QR base URL.
         try {
