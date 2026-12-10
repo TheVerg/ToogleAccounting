@@ -10,6 +10,7 @@ use App\Services\AccountingService;
 use App\Services\ChartOfAccountsService;
 use App\Services\JournalService;
 use App\Services\ReportService;
+use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use InvalidArgumentException;
 use Tests\TestCase;
@@ -133,12 +134,32 @@ class AccountingEngineTest extends TestCase
             'amount' => 500, 'money_account_id' => $bank->id,
         ], $this->user->id);
 
-        app(JournalService::class)->reverse($tx->journalEntry, '2026-01-02', $this->user->id);
+        $entry = $tx->journalEntry;
+        $staleEntry = $entry->fresh();
+        $journal = app(JournalService::class);
+        $reversal = $journal->reverse($entry, '2026-01-02', $this->user->id);
+
+        $this->assertSame('reversed', $entry->status);
+        $this->assertTrue($staleEntry->isPosted());
+
+        try {
+            $journal->reverse($staleEntry, '2026-01-02', $this->user->id);
+            $this->fail('Reversing a stale copy should fail.');
+        } catch (InvalidArgumentException $exception) {
+            $this->assertSame('Only posted entries can be reversed.', $exception->getMessage());
+        }
+
+        $this->assertDatabaseCount('journal_entries', 2);
 
         $tb = $reports->trialBalance([$this->holding->id], null, '2026-12-31');
         $this->assertSame($tb['total_debit'], $tb['total_credit']);
 
         $balances = $reports->moneyBalances([$this->holding->id]);
         $this->assertSame(0.0, (float) $balances->firstWhere('id', $bank->id)?->balance ?? 0.0);
+
+        $duplicate = $reversal->replicate();
+        $duplicate->entry_no = 'JE-DUPLICATE';
+        $this->expectException(UniqueConstraintViolationException::class);
+        $duplicate->save();
     }
 }

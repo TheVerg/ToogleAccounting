@@ -81,12 +81,14 @@ class JournalService
      */
     public function reverse(JournalEntry $entry, ?string $date = null, ?int $userId = null): JournalEntry
     {
-        if (! $entry->isPosted()) {
-            throw new InvalidArgumentException('Only posted entries can be reversed.');
-        }
-
         return DB::transaction(function () use ($entry, $date, $userId) {
-            $lines = $entry->lines->map(fn ($l) => [
+            $original = JournalEntry::whereKey($entry->getKey())->lockForUpdate()->firstOrFail();
+
+            if (! $original->isPosted()) {
+                throw new InvalidArgumentException('Only posted entries can be reversed.');
+            }
+
+            $lines = $original->lines->map(fn ($l) => [
                 'account_id' => $l->account_id,
                 'debit' => (float) $l->credit,
                 'credit' => (float) $l->debit,
@@ -98,17 +100,18 @@ class JournalService
             ])->all();
 
             $reversal = $this->post(
-                $entry->company,
+                $original->company,
                 $date ?? now()->toDateString(),
-                'Reversal of '.$entry->entry_no.': '.$entry->description,
+                'Reversal of '.$original->entry_no.': '.$original->description,
                 $lines,
                 null,
-                $entry->reference,
+                $original->reference,
                 $userId,
-                reversalOf: $entry,
+                reversalOf: $original,
             );
 
-            $entry->update(['status' => 'reversed']);
+            $original->update(['status' => 'reversed']);
+            $entry->setRawAttributes($original->getAttributes(), true);
 
             return $reversal;
         });
