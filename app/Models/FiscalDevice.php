@@ -76,7 +76,7 @@ class FiscalDevice extends Model
      */
     public function isAutoCloseDue(FiscalDay $day, ?CarbonInterface $now = null): bool
     {
-        if (! $this->auto_close_enabled || $day->status !== 'open') {
+        if (! $this->auto_close_enabled || ! in_array($day->status, ['open', 'failed'], true)) {
             return false;
         }
 
@@ -109,7 +109,9 @@ class FiscalDevice extends Model
 
     public function openDay(): ?FiscalDay
     {
-        return $this->days()->where('status', 'open')->latest('fiscal_day_no')->first();
+        // 'failed' is legacy: a day whose CloseDay call failed used to be
+        // marked failed, which stranded it. It is still open at ZIMRA.
+        return $this->days()->whereIn('status', ['open', 'failed'])->latest('fiscal_day_no')->first();
     }
 
     public function isActive(): bool

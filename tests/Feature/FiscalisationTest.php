@@ -233,6 +233,49 @@ class FiscalisationTest extends TestCase
         $this->assertArrayNotHasKey('taxPercent', $exemptReceipt->payload['receipt']['receiptTaxes'][0]);
     }
 
+    /**
+     * Rates created before ZIMRA IDs were stored (every existing install) have
+     * no zimra_tax_id. The ID then comes from the device's own configuration
+     * by percentage, and a 0% rate is zero-rated, not exempt, unless it is
+     * named exempt.
+     */
+    public function test_rates_without_a_zimra_id_take_it_from_the_device_configuration(): void
+    {
+        $this->fakeFdms();
+        $device = $this->registerDevice();
+        $device->update(['config' => array_merge($device->config, [
+            'applicableTaxes' => [
+                ['taxID' => 3, 'taxName' => 'Exempt'],
+                ['taxID' => 7, 'taxPercent' => 0, 'taxName' => 'Zero rated 0%'],
+                ['taxID' => 517, 'taxPercent' => 15.5, 'taxName' => 'Standard rated 15.5%'],
+            ],
+        ])]);
+        Queue::fake();
+        $fiscalise = fn (Invoice $invoice) => app(FiscalisationService::class)
+            ->fiscalise($invoice->fresh(['items.account', 'taxRate', 'company', 'contact']))
+            ->payload['receipt']['receiptTaxes'][0];
+
+        $this->vat->update(['zimra_tax_id' => null]);
+        $this->assertSame(517, $fiscalise($this->issueInvoice(100, 15.5))['taxID']);
+
+        $zero = TaxRate::create(['name' => 'Zero rated 0%', 'rate' => 0, 'is_active' => true]);
+        $invoice = $this->issueInvoice(40, 0);
+        $invoice->update(['tax_rate_id' => $zero->id]);
+        $this->assertSame(7, $fiscalise($invoice)['taxID']);
+
+        $exempt = TaxRate::create(['name' => 'Exempt', 'rate' => 0, 'is_active' => true]);
+        $invoice = $this->issueInvoice(30, 0);
+        $invoice->update(['tax_rate_id' => $exempt->id]);
+        $this->assertSame(3, $fiscalise($invoice)['taxID']);
+
+        // A percentage ZIMRA does not know is refused with a clear message.
+        $odd = TaxRate::create(['name' => 'Odd 9%', 'rate' => 9, 'is_active' => true]);
+        $invoice = $this->issueInvoice(10, 0.9);
+        $invoice->update(['tax_rate_id' => $odd->id]);
+        $this->expectExceptionMessage('has no ZIMRA tax ID and ZIMRA has no matching tax');
+        $fiscalise($invoice);
+    }
+
     public function test_red_fdms_validation_error_marks_receipt_invalid(): void
     {
         Http::fake([

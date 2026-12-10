@@ -147,6 +147,10 @@ const acknowledge = (r) => {
                         <p class="mt-1 text-xs text-gray-400">
                             Opened {{ device.open_day.opened_at }} · open {{ device.open_day.hours_open }} h
                         </p>
+                        <p v-if="device.open_day.error" class="mt-2 rounded-md bg-red-50 px-2 py-1 text-xs text-red-700">
+                            {{ device.open_day.error }} The day is still open; close it again once the problem is fixed
+                            (automatic close retries every few minutes).
+                        </p>
                         <p v-if="dayOverdue" class="mt-2 rounded-md bg-red-50 px-2 py-1 text-xs font-medium text-red-700">
                             This day has been open {{ device.open_day.hours_open }} hours. ZIMRA allows
                             {{ device.day_max_hours }}: close it now.

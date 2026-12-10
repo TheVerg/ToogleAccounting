@@ -252,59 +252,84 @@ class FiscalisationService
     }
 
     /** Close the open fiscal day, submitting the Z-report counters. */
+    /**
+     * Close the open fiscal day at ZIMRA. Runs under the device row lock that
+     * receipt reservation also takes, so no receipt can join the day while its
+     * Z-report is being built and submitted.
+     *
+     * If the CloseDay call fails the day stays OPEN with the error recorded:
+     * at ZIMRA it is still open, so the automatic close retries it and the
+     * manual Close button keeps working. (A day marked "failed" could neither
+     * be closed nor replaced, which locked the company out of fiscalising.)
+     */
     public function closeDay(FiscalDevice $device): FiscalDay
     {
-        $day = $device->openDay();
-        if (! $day) {
-            throw new RuntimeException('No fiscal day is open.');
-        }
-        if ($day->receipts()->whereIn('status', ['pending', 'failed', 'invalid'])->exists()) {
-            throw new RuntimeException('Resolve all pending, failed, or invalid fiscal receipts before closing the fiscal day.');
-        }
+        $failure = null;
+        $failedDay = null;
 
-        $counters = $this->buildDayCounters($day);
+        $closed = DB::transaction(function () use ($device, &$failure, &$failedDay) {
+            $device = FiscalDevice::whereKey($device->id)->lockForUpdate()->firstOrFail();
+            $day = $device->openDay();
+            if (! $day) {
+                throw new RuntimeException('No fiscal day is open.');
+            }
+            if ($day->receipts()->whereIn('status', ['pending', 'failed', 'invalid'])->exists()) {
+                throw new RuntimeException('Resolve all pending, failed, or invalid fiscal receipts before closing the fiscal day.');
+            }
 
-        $signString = $this->signer->closeDaySignString(
-            (int) $device->device_id,
-            $day->fiscal_day_no,
-            // opened_at holds FDMS-local wall time; converting it from
-            // APP_TIMEZONE would shift a late-evening day onto the next date.
-            $day->openedAtLocal()->format('Y-m-d'),
-            $counters,
-        );
+            $counters = $this->buildDayCounters($day);
 
-        $payload = [
-            'fiscalDayNo' => $day->fiscal_day_no,
-            'fiscalDayCounters' => array_values(array_filter(
+            $signString = $this->signer->closeDaySignString(
+                (int) $device->device_id,
+                $day->fiscal_day_no,
+                // opened_at holds FDMS-local wall time; converting it from
+                // APP_TIMEZONE would shift a late-evening day onto the next date.
+                $day->openedAtLocal()->format('Y-m-d'),
                 $counters,
-                fn ($c) => round((float) $c['fiscalCounterValue'], 2) != 0.0,
-            )),
-            'fiscalDayDeviceSignature' => [
-                'hash' => $this->signer->hash($signString),
-                'signature' => $this->signer->sign($signString, $device->private_key),
-            ],
-            'receiptCounter' => $day->receipt_counter,
-        ];
+            );
 
-        try {
-            $this->client->closeDay($device, $payload);
-        } catch (Throwable $e) {
-            $day->update(['status' => 'failed', 'error' => mb_substr($e->getMessage(), 0, 1000)]);
+            $payload = [
+                'fiscalDayNo' => $day->fiscal_day_no,
+                'fiscalDayCounters' => array_values(array_filter(
+                    $counters,
+                    fn ($c) => round((float) $c['fiscalCounterValue'], 2) != 0.0,
+                )),
+                'fiscalDayDeviceSignature' => [
+                    'hash' => $this->signer->hash($signString),
+                    'signature' => $this->signer->sign($signString, $device->private_key),
+                ],
+                'receiptCounter' => $day->receipt_counter,
+            ];
 
-            throw $e;
+            try {
+                $this->client->closeDay($device, $payload);
+            } catch (Throwable $e) {
+                $failure = $e;
+                $failedDay = $day;
+
+                return null;
+            }
+
+            $day->update([
+                'status' => 'closed',
+                'closed_at' => now(),
+                'counters' => $payload['fiscalDayCounters'],
+                'error' => null,
+            ]);
+            // A successful close (automatic or manual) clears any earlier
+            // automatic-close failure shown on the Fiscalisation page.
+            $device->update(['auto_close_error' => null, 'auto_close_failed_at' => null]);
+
+            return $day->fresh();
+        });
+
+        if ($failure) {
+            $failedDay->update(['status' => 'open', 'error' => mb_substr('Closing failed: '.$failure->getMessage(), 0, 1000)]);
+
+            throw $failure;
         }
 
-        $day->update([
-            'status' => 'closed',
-            'closed_at' => now(),
-            'counters' => $payload['fiscalDayCounters'],
-            'error' => null,
-        ]);
-        // A successful close (automatic or manual) clears any earlier
-        // automatic-close failure shown on the Fiscalisation page.
-        $device->update(['auto_close_error' => null, 'auto_close_failed_at' => null]);
-
-        return $day->fresh();
+        return $closed;
     }
 
     /** Reconcile local counters/day state when FDMS was changed outside this app. */
@@ -336,6 +361,15 @@ class FiscalisationService
                     'counters' => $status['fiscalDayCounters'] ?? $status['fiscalDayCounter'] ?? $day->counters,
                     'error' => null,
                 ]);
+            }
+
+            // CloseDay is processed asynchronously at ZIMRA: a close it accepted
+            // can still fail there. The day is then open again at ZIMRA, so it
+            // is reopened here to be corrected and closed again.
+            if ($remoteDayStatus === 'FiscalDayCloseFailed' && $remoteDayNo > 0) {
+                $failedDay = $device->days()->where('fiscal_day_no', $remoteDayNo)->where('status', '!=', 'open')->first();
+                $failedDay?->update(['status' => 'open', 'closed_at' => null,
+                    'error' => 'ZIMRA could not close this day'.(isset($status['fiscalDayClosingErrorCode']) ? ' ('.$status['fiscalDayClosingErrorCode'].')' : '').'. Close it again.']);
             }
 
             $device->update([
@@ -438,16 +472,8 @@ class FiscalisationService
         }
 
         $taxRate = $invoice->taxRate;
-        $hasTaxAmount = $taxRate !== null && (float) $invoice->tax_amount != 0.0;
-
-        if ($hasTaxAmount && $taxRate->zimra_tax_id === null) {
-            throw new RuntimeException(
-                'Tax rate "'.$taxRate->name.'" has no ZIMRA tax ID. Set it under Master Data → Tax Rates before fiscalising.'
-            );
-        }
-
-        $taxId = $taxRate?->zimra_tax_id !== null
-            ? (int) $taxRate->zimra_tax_id
+        $taxId = $taxRate
+            ? $this->zimraTaxId($device, $taxRate->zimra_tax_id, $taxRate->name, (float) $taxRate->rate)
             : $this->exemptTaxId($device);
         $configuredTax = collect($device->config['applicableTaxes'] ?? [])
             ->firstWhere('taxID', $taxId);
@@ -500,10 +526,9 @@ class FiscalisationService
         $lines = [];
         foreach ($invoice->items as $index => $item) {
             $component = $item->taxes->first();
-            $taxId = $component?->zimra_tax_id ?? $this->exemptTaxId($device);
-            if ($component && $component->zimra_tax_id === null) {
-                throw new RuntimeException('Tax "'.$component->tax_name.'" has no ZIMRA tax ID.');
-            }
+            $taxId = $component
+                ? $this->zimraTaxId($device, $component->zimra_tax_id, (string) $component->tax_name, (float) $component->rate)
+                : $this->exemptTaxId($device);
             $lineTotal = $inclusive ? (float) $item->gross_amount : (float) $item->amount;
             $lines[] = [
                 'receiptLineType' => 'Sale', 'receiptLineNo' => $index + 1,
@@ -523,6 +548,35 @@ class FiscalisationService
         }
         $total = round($sign * (float) $invoice->total, 2);
         return [$lines, array_values($taxes), [['moneyTypeCode' => 'Credit', 'paymentAmount' => $total]], $total];
+    }
+
+    /**
+     * The ZIMRA tax ID for a tax. An ID set on the tax rate wins. Otherwise it
+     * is taken from this device's own ZIMRA configuration (GetConfig
+     * applicableTaxes) by percentage, so it is right for whichever environment
+     * the device is registered in — ZIMRA's IDs differ between test and
+     * production. A rate named "exempt" maps to the exempt tax (no percent);
+     * any other 0% rate is zero-rated, which ZIMRA treats differently.
+     */
+    protected function zimraTaxId(FiscalDevice $device, $explicitId, string $name, float $percent): int
+    {
+        if ($explicitId !== null && $explicitId !== '') {
+            return (int) $explicitId;
+        }
+        if (abs($percent) < 0.0005 && stripos($name, 'exempt') !== false) {
+            return $this->exemptTaxId($device);
+        }
+
+        foreach ($device->config['applicableTaxes'] ?? [] as $tax) {
+            if (isset($tax['taxPercent']) && abs((float) $tax['taxPercent'] - $percent) < 0.0005) {
+                return (int) $tax['taxID'];
+            }
+        }
+
+        throw new RuntimeException(
+            'Tax "'.$name.'" ('.rtrim(rtrim(number_format($percent, 3), '0'), '.').'%) has no ZIMRA tax ID and ZIMRA has no '
+            .'matching tax configured for this device. Set its ZIMRA tax ID under Master Data → Tax Rates, or refresh the device configuration.'
+        );
     }
 
     /** The exempt tax ID as ZIMRA configured it for this device. */

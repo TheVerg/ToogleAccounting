@@ -39,7 +39,7 @@ class FiscalDayAutoCloseTest extends TestCase
         app(ChartOfAccountsService::class)->seedDefaultChart($this->company);
     }
 
-    protected function fakeFdms(bool $submitFails = false): void
+    protected function fakeFdms(bool $submitFails = false, bool $closeFailsOnce = false, array $status = []): void
     {
         Http::fake([
             '*/Public/v1/*/RegisterDevice' => Http::response(['certificate' => '-----BEGIN CERTIFICATE-----FAKE-----END CERTIFICATE-----']),
@@ -55,7 +55,10 @@ class FiscalDayAutoCloseTest extends TestCase
             '*/Device/v1/*/SubmitReceipt' => $submitFails
                 ? Http::response('FDMS unavailable', 503)
                 : Http::response(['receiptID' => 1]),
-            '*/Device/v1/*/CloseDay' => Http::response(['operationID' => 'OP3']),
+            '*/Device/v1/*/CloseDay' => $closeFailsOnce
+                ? Http::sequence()->push('FDMS unavailable', 503)->push(['operationID' => 'OP3'])
+                : Http::response(['operationID' => 'OP3']),
+            '*/Device/v1/*/GetStatus' => Http::response($status + ['fiscalDayStatus' => 'FiscalDayOpened']),
         ]);
     }
 
@@ -192,6 +195,56 @@ class FiscalDayAutoCloseTest extends TestCase
         $this->assertStringContainsString('Resolve all pending, failed, or invalid', $device->auto_close_error);
         $this->assertNotNull($device->auto_close_failed_at);
         $this->assertFalse($this->closeDaySent());
+    }
+
+    /**
+     * A CloseDay call that fails at ZIMRA (network, 5xx) used to mark the day
+     * "failed", which nothing could close or replace — the company could not
+     * fiscalise again. The day now stays open and the next run closes it.
+     */
+    public function test_a_close_that_fails_at_zimra_is_retried_on_the_next_run(): void
+    {
+        $this->fakeFdms(closeFailsOnce: true);
+        $device = $this->registerDevice();
+        $this->openDayAt($device, '2026-12-03 09:00');
+
+        $this->at('2026-12-03 23:35');
+        $this->artisan('fdms:auto-close')->assertFailed();
+        $day = $device->fresh()->openDay();
+        $this->assertNotNull($day, 'the day must still be open after a failed close');
+        $this->assertStringContainsString('Closing failed', $day->error);
+
+        $this->at('2026-12-03 23:40');
+        $this->artisan('fdms:auto-close')->assertSuccessful();
+        $this->assertSame('closed', $day->fresh()->status);
+        $this->assertNull($device->fresh()->auto_close_error);
+    }
+
+    public function test_a_day_left_failed_by_the_old_code_can_still_be_closed(): void
+    {
+        $this->fakeFdms();
+        $device = $this->registerDevice();
+        $this->openDayAt($device, '2026-12-03 09:00');
+        $day = $device->fresh()->openDay();
+        $day->update(['status' => 'failed', 'error' => 'timeout']);
+
+        $this->at('2026-12-03 23:35');
+        $this->artisan('fdms:auto-close')->assertSuccessful();
+        $this->assertSame('closed', $day->fresh()->status);
+    }
+
+    public function test_a_close_zimra_rejects_after_accepting_it_reopens_the_day(): void
+    {
+        $this->fakeFdms(status: ['fiscalDayStatus' => 'FiscalDayCloseFailed', 'lastFiscalDayNo' => 1, 'fiscalDayClosingErrorCode' => 'CountersMismatch']);
+        $device = $this->registerDevice();
+        $this->openDayAt($device, '2026-12-03 09:00');
+        $day = $device->fresh()->openDay();
+        $day->update(['status' => 'closed', 'closed_at' => now()]);
+
+        app(FiscalisationService::class)->syncStatus($device->fresh());
+
+        $this->assertSame('open', $day->fresh()->status);
+        $this->assertStringContainsString('CountersMismatch', $day->fresh()->error);
     }
 
     public function test_only_the_organisation_owner_can_change_automatic_close(): void

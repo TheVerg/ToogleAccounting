@@ -55,6 +55,7 @@ class FiscalDeviceController extends Controller
                     'opened_at' => $openDay->openedAtLocal()->format('Y-m-d H:i'),
                     'receipt_counter' => $openDay->receipt_counter,
                     'hours_open' => $openDay->hoursOpen(),
+                    'error' => $openDay->error,
                 ] : null,
                 'auto_close_enabled' => (bool) $device->auto_close_enabled,
                 'auto_close_time' => $device->auto_close_time,
