@@ -7,6 +7,7 @@ use App\Models\Company;
 use App\Models\FiscalDevice;
 use Illuminate\Support\Facades\DB;
 use RuntimeException;
+use Throwable;
 
 /**
  * Registers this software as a Virtual Fiscal Device with FDMS: generate
@@ -69,38 +70,64 @@ class DeviceRegistrationService
      *
      * Refused while any receipt is still unsubmitted: those payloads are
      * signed with the current key, and once the certificate changes FDMS
-     * would no longer match them. The swap of certificate + key happens
-     * under the device row lock that receipt numbering also takes, so no
-     * receipt can be signed with a key that is being replaced.
+     * would no longer match them. That check and the swap both happen under
+     * the device row lock that receipt numbering also takes, so no receipt
+     * can be signed with a key that is being replaced.
+     *
+     * The new key is saved before ZIMRA is asked, and if ZIMRA issues a
+     * certificate but saving it fails, it is saved again outside the failed
+     * transaction — the key and certificate are never only in memory.
      */
     public function renewCertificate(FiscalDevice $device): FiscalDevice
     {
-        if ($device->receipts()->whereIn('status', ['pending', 'failed'])->exists()) {
-            throw new RuntimeException(
-                'Submit or resolve the receipts still waiting for ZIMRA before renewing the certificate.'
-            );
-        }
-
         [$privateKeyPem, $csrPem] = $this->generateKeyAndCsr((int) $device->device_id, $device->serial_no);
+        FiscalDevice::whereKey($device->id)->update(['renewal_private_key' => $privateKeyPem]);
 
-        return DB::transaction(function () use ($device, $privateKeyPem, $csrPem) {
-            $device = FiscalDevice::whereKey($device->id)->lockForUpdate()->firstOrFail();
+        $issued = null;
+        try {
+            return DB::transaction(function () use ($device, $privateKeyPem, $csrPem, &$issued) {
+                $device = FiscalDevice::whereKey($device->id)->lockForUpdate()->firstOrFail();
 
-            $certificate = $this->client->issueCertificate($device, $csrPem);
-            $oldExpiry = $device->certificate_valid_until?->toDateString();
+                if ($device->receipts()->whereIn('status', ['pending', 'failed'])->exists()) {
+                    throw new RuntimeException(
+                        'Submit or resolve the receipts still waiting for ZIMRA before renewing the certificate.'
+                    );
+                }
 
-            $device->update([
-                'certificate' => $certificate,
-                'private_key' => $privateKeyPem,
-                'certificate_valid_until' => self::certificateExpiry($certificate) ?? $device->certificate_valid_until,
-            ]);
+                $issued = $this->client->issueCertificate($device, $csrPem);
 
-            AuditLog::record('fiscal_certificate_renewed', $device, [
-                'certificate_valid_until' => ['old' => $oldExpiry, 'new' => $device->certificate_valid_until?->toDateString()],
-            ], $device->company_id);
+                return $this->installCertificate($device, $issued, $privateKeyPem);
+            });
+        } catch (Throwable $e) {
+            if ($issued === null) {
+                // ZIMRA issued nothing: the current certificate and key stand.
+                FiscalDevice::whereKey($device->id)->update(['renewal_private_key' => null]);
 
-            return $device->fresh();
-        });
+                throw $e;
+            }
+
+            report($e);
+
+            return $this->installCertificate(FiscalDevice::findOrFail($device->id), $issued, $privateKeyPem);
+        }
+    }
+
+    protected function installCertificate(FiscalDevice $device, string $certificate, string $privateKeyPem): FiscalDevice
+    {
+        $oldExpiry = $device->certificate_valid_until?->toDateString();
+
+        $device->update([
+            'certificate' => $certificate,
+            'private_key' => $privateKeyPem,
+            'renewal_private_key' => null,
+            'certificate_valid_until' => self::certificateExpiry($certificate) ?? $device->certificate_valid_until,
+        ]);
+
+        AuditLog::record('fiscal_certificate_renewed', $device, [
+            'certificate_valid_until' => ['old' => $oldExpiry, 'new' => $device->certificate_valid_until?->toDateString()],
+        ], $device->company_id);
+
+        return $device->fresh();
     }
 
     /** Expiry date (Y-m-d) read from the certificate itself, or null if unreadable. */

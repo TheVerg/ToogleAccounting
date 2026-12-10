@@ -50,6 +50,19 @@ class CurrencyController extends Controller
 
         $before = $company->enabledCurrencyCodes();
         $codes = collect($data['codes'] ?? [])->map(fn ($c) => strtoupper($c))->push($company->currency)->unique();
+
+        // A currency still in use can't be switched off: its rates could no
+        // longer be entered, so its balances could not be revalued or settled.
+        $problems = [];
+        foreach (array_diff($before, $codes->all()) as $code) {
+            foreach ($this->usesOf($company, $code) as $use) {
+                $problems[] = "{$code}: {$use}";
+            }
+        }
+        if ($problems) {
+            return back()->with('error', "Can't switch off a currency {$company->name} still uses — "
+                .implode('; ', $problems).'. Settle or move these first.');
+        }
         // Inactive register entries stay attached (they are hidden, not removed).
         $inactive = $company->currencies()->where('is_active', false)->pluck('currencies.id');
         $company->currencies()->sync(Currency::whereIn('code', $codes)->pluck('id')->merge($inactive)->unique()->all());
@@ -110,5 +123,38 @@ class CurrencyController extends Controller
         $user = $request->user();
 
         return $user->isSystemAdmin() || $user->can('companies.manage');
+    }
+
+    /** What still ties $company to $code, in words; empty when it can be switched off. */
+    protected function usesOf(Company $company, string $code): array
+    {
+        $uses = [];
+
+        $balances = \Illuminate\Support\Facades\DB::table('journal_lines as jl')
+            ->join('journal_entries as je', 'je.id', '=', 'jl.journal_entry_id')
+            ->join('accounts as a', 'a.id', '=', 'jl.account_id')
+            ->where('je.company_id', $company->id)->whereIn('je.status', ['posted', 'reversed'])
+            ->where('jl.currency', $code)->whereIn('a.subtype', \App\Models\Account::MONEY_SUBTYPES)
+            ->groupBy('a.name')
+            ->havingRaw('ABS(SUM(jl.currency_debit) - SUM(jl.currency_credit)) >= 0.005')
+            ->pluck('a.name');
+        if ($balances->isNotEmpty()) {
+            $uses[] = 'money is still held in '.$balances->implode(', ');
+        }
+
+        $invoices = \App\Models\Invoice::where('company_id', $company->id)->where('currency', $code)
+            ->whereIn('status', ['draft', 'sent', 'partially_paid'])->count();
+        if ($invoices) {
+            $uses[] = $invoices.' unpaid or draft invoice'.($invoices === 1 ? '' : 's');
+        }
+
+        $employees = \App\Models\Employee::where('split_currency', $code)
+            ->where(fn ($q) => $q->where('company_id', $company->id)
+                ->orWhereHas('assignments', fn ($a) => $a->where('company_id', $company->id)))->count();
+        if ($employees) {
+            $uses[] = $employees.' employee'.($employees === 1 ? ' is' : 's are').' paid partly in it';
+        }
+
+        return $uses;
     }
 }

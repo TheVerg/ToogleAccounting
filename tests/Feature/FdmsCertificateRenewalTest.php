@@ -101,6 +101,27 @@ class FdmsCertificateRenewalTest extends TestCase
         Http::assertNotSent(fn (HttpRequest $request) => str_ends_with($request->url(), '/IssueCertificate'));
     }
 
+    public function test_a_renewal_zimra_refuses_keeps_the_current_certificate_and_key(): void
+    {
+        Http::fake([
+            '*/Public/v1/*/RegisterDevice' => Http::response(['certificate' => $this->certificateValidFor(20)]),
+            '*/Device/v1/*/GetConfig' => Http::response(['taxPayerName' => 'Fiscal Co', 'applicableTaxes' => []]),
+            '*/Device/v1/*/IssueCertificate' => Http::response('FDMS unavailable', 503),
+        ]);
+        $device = $this->device();
+        $before = $device->only(['certificate', 'private_key']);
+
+        try {
+            app(DeviceRegistrationService::class)->renewCertificate($device);
+            $this->fail('A refused renewal must throw.');
+        } catch (\Throwable) {
+        }
+
+        $device = FiscalDevice::findOrFail($device->id);
+        $this->assertSame($before, $device->only(['certificate', 'private_key']));
+        $this->assertNull($device->renewal_private_key);
+    }
+
     public function test_the_daily_command_renews_only_certificates_expiring_soon(): void
     {
         $this->fakeFdms($this->certificateValidFor(180));

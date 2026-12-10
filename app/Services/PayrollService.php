@@ -30,7 +30,7 @@ class PayrollService
     ) {}
 
     /** Build one employee's pay slip. $onceOff: extra [{kind,code,name,amount}]. */
-    public function computeItem(Employee $employee, array $onceOff = [], ?EmployeeAssignment $assignment = null, $payDate = null, ?string $currency = null): array
+    public function computeItem(Employee $employee, array $onceOff = [], ?EmployeeAssignment $assignment = null, $payDate = null, ?string $currency = null, ?array $priorSplit = null): array
     {
         $basic = round((float) ($assignment?->base_salary ?? $employee->base_salary), 2);
 
@@ -78,9 +78,9 @@ class PayrollService
         }
 
         $currency = strtoupper($currency ?? $employee->pay_currency ?? $employee->company->currency);
-        $split = $payDate ? $this->splitTerms($employee, $assignment, $currency, $payDate) : null;
-
         $warnings = [];
+        $split = $payDate ? $this->splitTerms($employee, $assignment, $currency, $payDate, $priorSplit, $warnings) : null;
+
         if ($payDate) {
             $grossBeforeStatutory = round(collect($lines)->where('kind', 'earning')->sum('amount'), 2);
             // A split salary with a USD part has its PAYE worked out on the USD
@@ -95,7 +95,7 @@ class PayrollService
             $codes = collect($result['lines'])->pluck('code');
             $lines = collect($lines)->reject(fn ($line) => $line['source'] === 'recurring' && $codes->contains($line['code']))
                 ->concat($result['lines'])->concat($result['employerCosts'])->values()->all();
-            $warnings = $result['warnings'];
+            $warnings = array_merge($warnings, $result['warnings']);
         }
 
         $earnings = round(collect($lines)->where('kind', 'earning')->sum('amount'), 2);
@@ -134,7 +134,7 @@ class PayrollService
      * paid wholly in the run currency. Rates are foreign units per one unit of
      * the run (base) currency, as stored under Settings > Exchange rates.
      */
-    protected function splitTerms(Employee $employee, ?EmployeeAssignment $assignment, string $currency, $payDate): ?array
+    protected function splitTerms(Employee $employee, ?EmployeeAssignment $assignment, string $currency, $payDate, ?array $priorSplit = null, array &$warnings = []): ?array
     {
         $splitCurrency = strtoupper((string) $employee->split_currency);
         $percent = round((float) $employee->split_percent, 2);
@@ -144,11 +144,25 @@ class PayrollService
         $percent = min($percent, 100.0);
 
         $company = $assignment?->company ?? $employee->company;
+        // The split is set once per employee, but they may also work for a
+        // company that does not use that currency: there they are paid wholly
+        // in the run currency, and the run says so, rather than failing.
+        if (! in_array($splitCurrency, $company->enabledCurrencyCodes(), true)) {
+            $warnings[] = "{$employee->full_name} is set to be paid {$percent}% in {$splitCurrency}, which {$company->name} does not use; "
+                ."they were paid wholly in {$currency}. Switch {$splitCurrency} on under Settings → Currencies and regenerate to split their pay.";
+
+            return null;
+        }
+
         $date = Carbon::parse($payDate);
+        // Recomputing an existing payslip (once-off adjustments at approval)
+        // keeps the rates it was generated with, so one run has one rate.
+        $reuse = $priorSplit && ($priorSplit['currency'] ?? null) === $splitCurrency;
         try {
-            $rate = $this->rates->rateFor($company, $splitCurrency, $date);
+            $rate = $reuse ? (float) $priorSplit['rate'] : $this->rates->rateFor($company, $splitCurrency, $date);
             $taxTable = in_array('USD', [$currency, $splitCurrency], true) ? 'USD' : $currency;
-            $taxRate = $taxTable === $currency ? 1.0 : $this->rates->rateFor($company, $taxTable, $date);
+            $taxRate = $taxTable === $currency ? 1.0
+                : ($reuse && isset($priorSplit['tax_rate']) ? (float) $priorSplit['tax_rate'] : $this->rates->rateFor($company, $taxTable, $date));
         } catch (InvalidArgumentException $e) {
             throw new InvalidArgumentException("{$employee->full_name} is paid {$percent}% in {$splitCurrency}: ".$e->getMessage());
         }
@@ -298,7 +312,7 @@ class PayrollService
                         $assignment = EmployeeAssignment::where('employee_id', $item->employee_id)
                             ->where('company_id', $run->company_id)
                             ->first();
-                        $computed = $this->computeItem($item->employee, $extra, $assignment, $run->pay_date, $run->currency);
+                        $computed = $this->computeItem($item->employee, $extra, $assignment, $run->pay_date, $run->currency, $item->split);
                         unset($computed['_warnings']);
                         $item->update($computed);
                     }

@@ -3,6 +3,7 @@
 namespace App\Support;
 
 use App\Models\Account;
+use App\Models\Company;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\Rules\Exists;
 
@@ -11,13 +12,21 @@ use Illuminate\Validation\Rules\Exists;
  */
 class CompanyRules
 {
-    /** An active cash/bank/petty-cash account belonging to the company. */
+    /**
+     * An active cash/bank/petty-cash account belonging to the company, in a
+     * currency the company still uses (an account with no currency transacts
+     * in the base currency, which is always on). A currency switched off under
+     * Settings → Currencies takes no new transactions.
+     */
     public static function moneyAccount(int $companyId): Exists
     {
+        $enabled = Company::find($companyId)?->enabledCurrencyCodes() ?? [];
+
         return Rule::exists('accounts', 'id')
             ->where('company_id', $companyId)
             ->whereIn('subtype', Account::MONEY_SUBTYPES)
-            ->where('is_active', true);
+            ->where('is_active', true)
+            ->where(fn ($q) => $q->whereNull('currency')->orWhereIn('currency', $enabled));
     }
 
     /**

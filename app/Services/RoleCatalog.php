@@ -61,8 +61,14 @@ class RoleCatalog
         }
 
         return DB::transaction(function () use ($role, $tenantId) {
-            $copy = $this->createRole($role->name, $tenantId);
-            $copy->syncPermissions($role->permissions);
+            // A stale page (or a crafted request) can still send the standard
+            // role's id after this tenant already has its copy: reuse the copy
+            // rather than making a second role with the same name.
+            $copy = Role::where('tenant_id', $tenantId)->where('name', $role->name)->first();
+            if (! $copy) {
+                $copy = $this->createRole($role->name, $tenantId);
+                $copy->syncPermissions($role->permissions);
+            }
 
             DB::table(config('permission.table_names.model_has_roles'))
                 ->where('role_id', $role->id)

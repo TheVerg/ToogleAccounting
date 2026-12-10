@@ -196,4 +196,51 @@ class CompanyCurrenciesTest extends TestCase
         $this->assertNotContains('1001', $codes);
         $this->assertNotContains('1002', $codes);
     }
+
+    /** A currency still holding money, invoices or split-pay employees can't be switched off. */
+    public function test_a_currency_in_use_cannot_be_switched_off(): void
+    {
+        $company = $this->org['company'];
+        $owner = $this->org['owner'];
+        $this->actingAs($owner)->put("/settings/currencies/companies/{$company->id}", ['codes' => ['ZWG']]);
+        $chart = app(\App\Services\ChartOfAccountsService::class);
+        $zwgBank = \App\Models\Account::where('company_id', $company->id)->where('currency', 'ZWG')->where('subtype', 'bank')->firstOrFail();
+
+        // Money in a ZWG account.
+        app(\App\Services\JournalService::class)->post($company, '2026-03-01', 'ZWG deposit', [
+            ['account_id' => $zwgBank->id, 'debit' => 10, 'credit' => 0, 'currency' => 'ZWG', 'fx_rate' => 26, 'currency_debit' => 260],
+            ['account_id' => $chart->find($company, '4000')->id, 'debit' => 0, 'credit' => 10],
+        ]);
+        $employee = \App\Models\Employee::create(['company_id' => $company->id, 'employee_no' => 'E1', 'first_name' => 'A', 'last_name' => 'B',
+            'contract_type' => 'permanent', 'pay_frequency' => 'monthly', 'base_salary' => 100, 'split_currency' => 'ZWG', 'split_percent' => 50]);
+
+        $this->actingAs($owner)->put("/settings/currencies/companies/{$company->id}", ['codes' => []])
+            ->assertSessionHas('error', fn ($e) => str_contains($e, 'money is still held in') && str_contains($e, 'paid partly in it'));
+        $this->assertSame(['USD', 'ZWG'], $company->fresh()->enabledCurrencyCodes());
+
+        // Once nothing ties the company to ZWG, it can go.
+        \App\Models\JournalLine::where('account_id', $zwgBank->id)->delete();
+        $employee->update(['split_currency' => null, 'split_percent' => null]);
+        $this->actingAs($owner)->put("/settings/currencies/companies/{$company->id}", ['codes' => []])->assertSessionHas('success');
+        $this->assertSame(['USD'], $company->fresh()->enabledCurrencyCodes());
+
+        // ...and its accounts take no new transactions.
+        $rule = ['id' => [\App\Support\CompanyRules::moneyAccount($company->id)]];
+        $usdBank = $chart->findBySubtype($company, 'bank');
+        $this->assertFalse(\Illuminate\Support\Facades\Validator::make(['id' => $zwgBank->id], $rule)->passes());
+        $this->assertTrue(\Illuminate\Support\Facades\Validator::make(['id' => $usdBank->id], $rule)->passes());
+    }
+
+    public function test_an_employee_pay_currency_must_be_one_the_company_uses(): void
+    {
+        $company = $this->org['company'];
+        $employee = \App\Models\Employee::create(['company_id' => $company->id, 'employee_no' => 'E1', 'first_name' => 'A', 'last_name' => 'B',
+            'contract_type' => 'permanent', 'pay_frequency' => 'monthly', 'base_salary' => 100]);
+        $form = ['first_name' => 'A', 'last_name' => 'B', 'contract_type' => 'permanent', 'pay_frequency' => 'monthly', 'base_salary' => 100];
+
+        $this->actingAs($this->org['owner'])->put("/employees/{$employee->id}", $form + ['pay_currency' => 'EUR'])
+            ->assertSessionHasErrors('pay_currency');
+        $this->actingAs($this->org['owner'])->put("/employees/{$employee->id}", $form + ['pay_currency' => 'USD'])
+            ->assertSessionHasNoErrors();
+    }
 }

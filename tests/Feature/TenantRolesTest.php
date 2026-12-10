@@ -153,4 +153,29 @@ class TenantRolesTest extends TestCase
         $this->assertNull(Role::find($copy->id));
         $this->assertTrue($this->can($this->alpha['accountant'], 'payroll.manage'));
     }
+
+    /** A stale page still holding the standard role's id must not make a second copy. */
+    public function test_editing_the_standard_role_again_reuses_the_organisations_copy(): void
+    {
+        $standardId = $this->role('accountant')->id;
+        foreach (['payroll.manage', 'invoices.manage'] as $removed) {
+            $this->actingAs($this->alpha['owner'])->put('/admin/roles/'.$standardId, [
+                'name' => 'accountant', 'permissions' => $this->accountantPermissionsWithout($removed),
+            ])->assertSessionHas('success');
+        }
+
+        $copies = Role::where('tenant_id', $this->alpha['tenant']->id)->where('name', 'accountant')->get();
+        $this->assertCount(1, $copies);
+        $this->assertFalse($copies->first()->hasPermissionTo('invoices.manage'));
+    }
+
+    /** MariaDB compares role names without case, so look-alikes of the owner role are refused. */
+    public function test_a_role_cannot_take_the_owner_role_name_in_other_capitals(): void
+    {
+        foreach (['System-Admin', ' SYSTEM-ADMIN ', 'Accountant'] as $name) {
+            $this->actingAs($this->alpha['owner'])->post('/admin/roles', ['name' => $name, 'permissions' => []])
+                ->assertSessionHasErrors('name');
+        }
+        $this->assertSame(0, Role::where('tenant_id', $this->alpha['tenant']->id)->count());
+    }
 }

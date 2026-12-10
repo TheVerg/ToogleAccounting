@@ -49,7 +49,7 @@ class RoleController extends Controller
 
         $data = $request->validate([
             'name' => ['required', 'string', 'max:100',
-                Rule::notIn(array_keys($this->catalog->roleIdsByName($tenantId)))],
+                $this->nameNotTaken(array_keys($this->catalog->roleIdsByName($tenantId)))],
             'permissions' => ['array'],
             'permissions.*' => ['string', 'exists:permissions,name'],
         ], ['name.not_in' => 'A role with this name already exists.']);
@@ -70,7 +70,7 @@ class RoleController extends Controller
         $otherNames = array_diff(array_keys($this->catalog->roleIdsByName($tenantId)), [$role->name]);
 
         $data = $request->validate([
-            'name' => ['required', 'string', 'max:100', Rule::notIn($otherNames)],
+            'name' => ['required', 'string', 'max:100', $this->nameNotTaken($otherNames)],
             'permissions' => ['array'],
             'permissions.*' => ['string', 'exists:permissions,name'],
         ], ['name.not_in' => 'A role with this name already exists.']);
@@ -114,5 +114,21 @@ class RoleController extends Controller
         $role->delete();
 
         return back()->with('success', 'Role deleted.');
+    }
+
+    /**
+     * Role names are compared ignoring case and surrounding spaces, and the
+     * owner role's name is always taken: MariaDB compares names without
+     * case, so a custom "System-Admin" would otherwise count as the owner role.
+     */
+    protected function nameNotTaken(array $names): \Closure
+    {
+        $taken = array_map(fn ($n) => mb_strtolower(trim($n)), [...$names, RoleCatalog::OWNER_ROLE]);
+
+        return function (string $attribute, $value, \Closure $fail) use ($taken) {
+            if (in_array(mb_strtolower(trim((string) $value)), $taken, true)) {
+                $fail('A role with this name already exists.');
+            }
+        };
     }
 }

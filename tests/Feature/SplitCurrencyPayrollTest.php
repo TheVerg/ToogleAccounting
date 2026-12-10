@@ -235,4 +235,36 @@ class SplitCurrencyPayrollTest extends TestCase
         $this->assertNull($run->split_accounts);
         $this->assertSame([['currency' => 'USD', 'gross' => 1000.0, 'net' => 788.85, 'paye' => 205.0, 'aids_levy' => 6.15]], $run->items->first()->portions());
     }
+
+    /** Paid in a company that doesn't use the split currency: paid wholly there, with a warning, not a failed run. */
+    public function test_a_company_without_the_split_currency_pays_in_full_and_says_so(): void
+    {
+        $company = $this->company('USD', 'ZWG');
+        $other = Company::create(['name' => 'Second Co', 'code' => 'SC', 'type' => 'subsidiary', 'currency' => 'USD']);
+        app(ChartOfAccountsService::class)->seedDefaultChart($other);
+        $employee = $this->employee($company, 1000, 'ZWG', 40);
+        $employee->assignments()->create(['company_id' => $other->id, 'pay_frequency' => 'monthly', 'base_salary' => 500, 'is_active' => true]);
+
+        $run = $this->generate($other);
+
+        $this->assertNull($run->items->first()->split);
+        $this->assertSame(500.0, (float) $run->items->first()->gross);
+        $this->assertStringContainsString('does not use', implode(' ', $run->compliance_warnings));
+    }
+
+    /** Recomputing a payslip at approval keeps the rate it was generated with. */
+    public function test_adjustments_at_approval_keep_the_generation_rate(): void
+    {
+        $company = $this->company('USD', 'ZWG');
+        ExchangeRate::create(['date' => '2026-03-01', 'base_currency' => 'USD', 'quote_currency' => 'ZWG', 'rate' => 26]);
+        $employee = $this->employee($company, 1000, 'ZWG', 40);
+        $run = $this->generate($company);
+
+        ExchangeRate::create(['date' => '2026-03-31', 'base_currency' => 'USD', 'quote_currency' => 'ZWG', 'rate' => 30]);
+        app(PayrollService::class)->approve($run, [$employee->id => [['kind' => 'earning', 'name' => 'Bonus', 'amount' => 100]]], $this->user->id);
+
+        $item = $run->fresh('items')->items->first();
+        $this->assertSame(1100.0, (float) $item->gross);
+        $this->assertEquals(26, $item->split['rate']);
+    }
 }

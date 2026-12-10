@@ -23,17 +23,17 @@ class FiscalDevice extends Model
 
     /** Never write key material to the audit trail. */
     /** Never write key material to the audit trail; auto-close outcomes are operational noise. */
-    protected array $auditExcluded = ['private_key', 'certificate', 'config', 'auto_close_error', 'auto_close_failed_at'];
+    protected array $auditExcluded = ['private_key', 'renewal_private_key', 'certificate', 'config', 'auto_close_error', 'auto_close_failed_at'];
 
     protected $fillable = [
         'company_id', 'device_id', 'serial_no', 'model_name', 'model_version',
-        'environment', 'status', 'certificate', 'private_key',
+        'environment', 'status', 'certificate', 'private_key', 'renewal_private_key',
         'certificate_valid_until', 'config',
         'last_fiscal_day_no', 'last_receipt_global_no', 'last_receipt_hash',
         'auto_close_enabled', 'auto_close_time', 'auto_close_error', 'auto_close_failed_at',
     ];
 
-    protected $hidden = ['private_key', 'certificate'];
+    protected $hidden = ['private_key', 'renewal_private_key', 'certificate'];
 
     protected $casts = [
         'config' => 'array',

@@ -146,7 +146,7 @@ closing rate. Deferred to last — proper accounting, but most SME value comes e
   enabled. The migration enabled, for each existing company, every currency it already had
   records or rates in.
 - **Settings › Currencies**: the organisation owner (system-admin, or `companies.manage`) picks
-  each company's currencies. Switching one off hides it from new entries only.
+  each company's currencies. Switching one off hides it from new entries only — including its cash and bank accounts — and is refused while the company still holds money in it, has unpaid or draft invoices in it, or pays an employee partly in it.
 - `Company::enabledCurrencyCodes()` (base first) is shared to every page as
   `auth.currentCompany.currencies` and drives: invoice, account and exchange-rate currency
   validation and pickers, the compliance adjustment currency, the VAT7 rows (one per enabled
