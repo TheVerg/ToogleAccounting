@@ -195,7 +195,9 @@ class ChartOfAccountsService
     /** First unused code after $from within the cash-and-bank range (1000-1099). */
     protected function nextFreeCode(Company $company, int $from): string
     {
-        $used = Account::where('company_id', $company->id)->pluck('code')->all();
+        // Deleted accounts still hold their code: accounts are soft-deleted
+        // and (company_id, code) is unique in the database.
+        $used = Account::withTrashed()->where('company_id', $company->id)->pluck('code')->all();
         foreach ([...range($from + 1, 1099), ...range(1001, $from)] as $code) {
             if (! in_array((string) $code, $used, true)) {
                 return (string) $code;
@@ -341,7 +343,7 @@ class ChartOfAccountsService
 
         // Allocate the next free code in the 2140+ range.
         $code = 2140;
-        while (Account::where('company_id', $company->id)->where('code', (string) $code)->exists()) {
+        while (Account::withTrashed()->where('company_id', $company->id)->where('code', (string) $code)->exists()) {
             $code++;
         }
 

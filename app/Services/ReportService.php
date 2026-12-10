@@ -200,7 +200,10 @@ class ReportService
                 // The conversions line has no account code; '~' sorts it last.
                 $key = $row['code'] !== '' ? $row['code'] : '~'.$row['name'];
                 $rows[$key] ??= ['code' => $row['code'], 'name' => $row['name'], 'type' => $row['type'], 'amounts' => $empty];
-                $rows[$key]['amounts'][$column] = ['debit' => (float) $row['debit'], 'credit' => (float) $row['credit']];
+                // Added, not assigned: in a consolidated view two companies can
+                // carry the same account code (possibly under different names).
+                $rows[$key]['amounts'][$column]['debit'] = round($rows[$key]['amounts'][$column]['debit'] + (float) $row['debit'], 2);
+                $rows[$key]['amounts'][$column]['credit'] = round($rows[$key]['amounts'][$column]['credit'] + (float) $row['credit'], 2);
             }
         }
         ksort($rows, SORT_STRING);
@@ -249,7 +252,8 @@ class ReportService
             foreach (['total' => $official, ...$views] as $column => $report) {
                 foreach ($report[$side] as $row) {
                     $rows[$row['code']] ??= $row + ['amounts' => array_fill_keys($keys, 0.0)];
-                    $rows[$row['code']]['amounts'][$column] = $row['amount'];
+                    // Added, not assigned: companies in a group can share a code.
+                    $rows[$row['code']]['amounts'][$column] = round($rows[$row['code']]['amounts'][$column] + (float) $row['amount'], 2);
                 }
             }
             ksort($rows, SORT_STRING);
@@ -475,11 +479,15 @@ class ReportService
                 continue; // transfer within the same currency, or a revaluation
             }
 
-            // Money moving in another currency in the same entry means value was
-            // exchanged between currencies (a bank conversion, which may also
-            // carry an exchange gain/loss line).
-            $exchanged = $currency !== null && $entryLines->contains(fn ($l) => in_array($l->acc_subtype, self::MONEY_SUBTYPES, true)
-                && $l->currency !== $currency);
+            // Money going the other way in another currency in the same entry
+            // means value was exchanged between currencies (a bank conversion,
+            // which may also carry an exchange gain/loss line). Money leaving in
+            // both currencies at once — a salary paid partly in USD and partly in
+            // ZWG — is not an exchange and is classified like any other payment.
+            $otherNet = $currency === null ? 0.0 : round($entryLines
+                ->filter(fn ($l) => in_array($l->acc_subtype, self::MONEY_SUBTYPES, true) && $l->currency !== $currency)
+                ->sum(fn ($l) => (float) $l->debit - (float) $l->credit), 2);
+            $exchanged = $otherNet != 0.0 && ($otherNet > 0) !== ($net > 0);
             if ($exchanged) {
                 $sections['conversions'][$net > 0 ? 'inflows' : 'outflows'] += abs($net);
 

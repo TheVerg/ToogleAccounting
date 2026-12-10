@@ -139,6 +139,64 @@ class SplitCurrencyPayrollTest extends TestCase
         $this->assertSame(1, $rows['ZWG']['employees']);
     }
 
+    public function test_split_salaries_are_operating_outflows_in_each_currency_cash_flow(): void
+    {
+        $company = $this->company('USD', 'ZWG');
+        ExchangeRate::create(['date' => '2026-03-01', 'base_currency' => 'USD', 'quote_currency' => 'ZWG', 'rate' => 26]);
+        $this->employee($company, 1000, 'ZWG', 40);
+        app(PayrollService::class)->approve($this->generate($company), [], $this->user->id);
+
+        $zwg = app(ReportService::class)->cashFlow([$company->id], '2026-03-01', '2026-03-31', 'ZWG');
+        $usd = app(ReportService::class)->cashFlow([$company->id], '2026-03-01', '2026-03-31', 'USD');
+
+        // Paid out in both currencies at once: salaries, not a currency exchange.
+        $this->assertEquals(8204.04, $zwg['sections']['operating']['outflows']);
+        $this->assertEquals(0.0, $zwg['sections']['conversions']['outflows']);
+        $this->assertEquals(473.31, $usd['sections']['operating']['outflows']);
+    }
+
+    /** NSSA keeps its own currency's rate and ceiling; only PAYE moves to the USD table. */
+    public function test_nssa_on_a_split_salary_stays_in_the_run_currency(): void
+    {
+        $company = $this->company('ZWG', 'USD');
+        ExchangeRate::create(['date' => '2026-03-01', 'base_currency' => 'ZWG', 'quote_currency' => 'USD', 'rate' => 0.04]);
+        PayrollStatutoryRate::create(['code' => 'nssa_pobs', 'currency' => 'ZWG', 'effective_from' => '2026-01-01',
+            'employee_rate' => .045, 'employer_rate' => .045, 'ceiling' => 18000,
+            'source_url' => 'https://www.nssa.org.zw/', 'is_approved' => true]);
+        $employee = $this->employee($company, 50000, 'USD', 40);
+        $employee->update(['nssa_registered' => true]);
+
+        $item = $this->generate($company)->items->first();
+        $line = fn ($code) => (float) collect($item->lines)->firstWhere('code', $code)['amount'];
+
+        // NSSA as if unsplit: 4.5% of the ZWG 18,000 ceiling.
+        $this->assertSame(810.0, $line('nssa_employee'));
+        // PAYE on (50,000 - 810) ZWG = 1,967.60 USD: 80 + 1,467.60 x 25% = 446.90 USD = 11,172.50 ZWG.
+        $this->assertSame(11172.5, $line('paye'));
+        $this->assertEmpty($item->run->compliance_warnings);
+    }
+
+    public function test_an_employee_paid_wholly_in_the_second_currency_keeps_nssa_on_the_p2(): void
+    {
+        $company = $this->company('ZWG', 'USD');
+        ExchangeRate::create(['date' => '2026-03-01', 'base_currency' => 'ZWG', 'quote_currency' => 'USD', 'rate' => 0.04]);
+        PayrollStatutoryRate::create(['code' => 'nssa_pobs', 'currency' => 'ZWG', 'effective_from' => '2026-01-01',
+            'employee_rate' => .045, 'employer_rate' => .045, 'ceiling' => 18000,
+            'source_url' => 'https://www.nssa.org.zw/', 'is_approved' => true]);
+        $employee = $this->employee($company, 25000, 'USD', 100);
+        $employee->update(['nssa_registered' => true]);
+        app(PayrollService::class)->approve($this->generate($company), [], $this->user->id);
+
+        $p2 = app(PayeP2Workspace::class)->build($company, '2026-03-01', '2026-03-31');
+        $rows = collect($p2['rows'])->keyBy('currency');
+        $this->assertEquals(810.0, $rows['ZWG']['nssa_employee']);
+        $this->assertGreaterThan(0, $rows['USD']['total_tax']);
+
+        // Each currency has its own total; nothing is added across currencies.
+        $totals = collect($p2['summary'])->filter(fn ($s) => str_starts_with($s['label'], 'Total remittable'));
+        $this->assertSame(['ZWG', 'USD'], $totals->pluck('currency')->sort()->reverse()->values()->all());
+    }
+
     public function test_a_zwg_salary_with_a_usd_part_is_taxed_on_the_usd_table(): void
     {
         $company = $this->company('ZWG', 'USD');

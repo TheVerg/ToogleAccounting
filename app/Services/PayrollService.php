@@ -83,21 +83,14 @@ class PayrollService
         $warnings = [];
         if ($payDate) {
             $grossBeforeStatutory = round(collect($lines)->where('kind', 'earning')->sum('amount'), 2);
-            // A split salary with a USD part is taxed on the USD table (ZIMRA:
-            // "for salaries with both local and USD currency components use the
-            // USD tax tables"), so the whole salary is converted, taxed, and the
-            // results converted back to the run currency.
-            $taxRate = $split['tax_rate'] ?? 1.0;
+            // A split salary with a USD part has its PAYE worked out on the USD
+            // table (ZIMRA: "for salaries with both local and USD currency
+            // components use the USD tax tables"). NSSA stays in the run currency.
             $result = $this->statutory->calculate(
-                $employee, round($grossBeforeStatutory * $taxRate, 2), Carbon::parse($payDate),
+                $employee, $grossBeforeStatutory, Carbon::parse($payDate),
                 $assignment?->pay_frequency ?? $employee->pay_frequency,
-                $split['tax_table'] ?? $currency,
+                $currency, $split['tax_table'] ?? null, $split['tax_rate'] ?? 1.0,
             );
-            if ($taxRate != 1.0) {
-                $back = fn (array $line) => ['amount' => round((float) $line['amount'] / $taxRate, 2)] + $line;
-                $result['lines'] = array_map($back, $result['lines']);
-                $result['employerCosts'] = array_map($back, $result['employerCosts']);
-            }
             // Statutory lines replace legacy hand-entered lines with the same codes.
             $codes = collect($result['lines'])->pluck('code');
             $lines = collect($lines)->reject(fn ($line) => $line['source'] === 'recurring' && $codes->contains($line['code']))

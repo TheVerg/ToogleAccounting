@@ -438,4 +438,38 @@ class CurrencyViewStatementsTest extends TestCase
         $lines = collect(FinancialStatement::latest('id')->firstOrFail()->lines);
         $this->assertEquals([2400, 0, 2400], $lines->firstWhere('name', 'Currency conversions')['values']);
     }
+
+    /**
+     * In a consolidated view two companies can carry the same account code,
+     * even under different names. The side-by-side layouts must add them, as
+     * the official statements do, not let one overwrite the other.
+     */
+    public function test_side_by_side_layouts_add_accounts_that_share_a_code_across_companies(): void
+    {
+        $chart = app(ChartOfAccountsService::class);
+        $sub = Company::create(['name' => 'Sub Co', 'code' => 'S', 'type' => 'subsidiary', 'currency' => 'USD', 'parent_id' => $this->company->id]);
+        $chart->seedDefaultChart($sub);
+        $chart->find($sub, '4000')->update(['name' => 'Revenue']);
+
+        $journal = app(\App\Services\JournalService::class);
+        foreach ([[$this->company, 100.0], [$sub, 40.0]] as [$company, $amount]) {
+            $journal->post($company, '2026-03-10', 'Cash sale', [
+                ['account_id' => $chart->findBySubtype($company, 'bank')->id, 'debit' => $amount, 'credit' => 0],
+                ['account_id' => $chart->find($company, '4000')->id, 'debit' => 0, 'credit' => $amount],
+            ]);
+        }
+
+        $ids = [$this->company->id, $sub->id];
+        $reports = app(ReportService::class);
+
+        $tb = $reports->trialBalanceByCurrency($ids, null, '2026-12-31', $this->company);
+        $sales = collect($tb['rows'])->firstWhere('code', '4000');
+        $this->assertEquals(140.0, $sales['amounts']['USD']['credit']);
+        $this->assertEquals(140.0, $sales['amounts']['total']['credit']);
+        $this->assertEquals($tb['totals']['USD']['debit'], $tb['totals']['USD']['credit']);
+
+        $pl = $reports->profitLossByCurrency($ids, '2026-01-01', '2026-12-31', $this->company);
+        $income = collect($pl['income'] ?? $pl['rows'] ?? [])->firstWhere('code', '4000');
+        $this->assertEquals(140.0, $income['amounts']['total']);
+    }
 }

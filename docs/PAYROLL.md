@@ -53,10 +53,11 @@ salary stays in base currency. On each run:
 
 1. The share's rate is the pay-date rate (`ExchangeRateService::rateFor`); with no
    rate the run is refused, naming the employee.
-2. If either currency is USD, the **whole** salary is converted to USD, taxed on
-   the USD table, and the results converted back — ZIMRA: *"for salaries with both
-   local and USD currency components use the USD tax tables"*. Otherwise the base
-   table is used.
+2. If either currency is USD, PAYE on the **whole** salary (net of NSSA) is worked
+   out on the USD table and converted back — ZIMRA: *"for salaries with both local
+   and USD currency components use the USD tax tables"*. Otherwise the base table
+   is used. Only PAYE and the AIDS levy move to the USD table: NSSA keeps the run
+   currency's rate and ceiling.
 3. Net pay, PAYE and AIDS levy are divided by the share (`payroll_items.split`
    holds `local`, `foreign_base` and `foreign` figures; local = total − foreign
    share, so the parts always add back exactly). NSSA is not divided.
@@ -66,7 +67,12 @@ salary stays in base currency. On each run:
    currency's "Tax Payable — XXX" account, both with `currency`, `fx_rate` and
    `currency_credit` set. The base parts post as before.
 5. The PAYE P2 working papers, the P2 CSV and the payslip show each currency's
-   portion (`PayrollItem::portions()`).
+   portion (`PayrollItem::portions()`), with a separate "Total remittable" per
+   currency — USD and ZWG remittances are never added together. NSSA is shown in
+   the run currency even for an employee paid wholly in the second currency.
+6. In a single-currency cash flow a split salary is an operating outflow in each
+   currency, not a currency conversion (a conversion is money going out in one
+   currency and in in the other).
 
 ZIMRA states which table to use but not how to apportion the tax or which rate
 applies; proportional apportionment at the pay-date rate is our method and
@@ -78,7 +84,7 @@ which the QPD estimator reads under the same approval gate — see
 [COMPLIANCE.md](COMPLIANCE.md).
 
 Still outstanding: independently verified current ZIMRA/NSSA production rates,
-NSSA on split salaries (charged in base currency only), remaining tax credits and allowable deductions (medical aid, approved
+remaining tax credits and allowable deductions (medical aid, approved
 pension contributions, elderly/disability credits), ZIMDEF/NEC rule
 configuration, and direct TaRMS/NSSA submission (not attempted).
 

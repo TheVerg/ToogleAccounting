@@ -10,9 +10,23 @@ use Illuminate\Support\Collection;
 
 class StatutoryPayrollService
 {
-    public function calculate(Employee $employee, float $taxableIncome, CarbonInterface $payDate, string $frequency, string $currency): array
+    /**
+     * Statutory deductions on $taxableIncome, in $currency.
+     *
+     * $payeCurrency/$payeRate: PAYE (and the AIDS levy on it) may be worked out
+     * on another currency's table — ZIMRA requires the USD table for salaries
+     * with USD and local components. Only PAYE moves: income net of NSSA is
+     * converted at $payeRate (units of $payeCurrency per unit of $currency),
+     * taxed, and converted back. NSSA keeps its own currency's rate and
+     * ceiling. Every amount returned is in $currency.
+     */
+    public function calculate(Employee $employee, float $taxableIncome, CarbonInterface $payDate, string $frequency, string $currency, ?string $payeCurrency = null, float $payeRate = 1.0): array
     {
         $currency = strtoupper($currency);
+        $payeCurrency = strtoupper($payeCurrency ?? $currency);
+        if ($payeCurrency === $currency || $payeRate <= 0) {
+            $payeRate = 1.0;
+        }
         $tenantId = $employee->company?->tenant_id;
         $warnings = [];
         $lines = [];
@@ -36,15 +50,16 @@ class StatutoryPayrollService
             }
         }
 
-        $bands = $this->bands($currency, $frequency, $payDate, $tenantId);
+        $bands = $this->bands($payeCurrency, $frequency, $payDate, $tenantId);
 
         if ($bands->isEmpty()) {
-            $warnings[] = "No approved PAYE table for {$currency}/{$frequency} on {$payDate->toDateString()}; PAYE was not calculated.";
+            $warnings[] = "No approved PAYE table for {$payeCurrency}/{$frequency} on {$payDate->toDateString()}; PAYE was not calculated.";
         } else {
-            $paye = $this->paye(round(max(0, $taxableIncome - $nssaEmployee), 2), $bands);
+            $taxable = round(max(0, $taxableIncome - $nssaEmployee) * $payeRate, 2);
+            $paye = round($this->paye($taxable, $bands) / $payeRate, 2);
             if ($paye > 0) {
                 $lines[] = $this->line('paye', 'PAYE', $paye);
-                $aids = $this->rate('aids_levy', $currency, $payDate, $tenantId);
+                $aids = $this->rate('aids_levy', $payeCurrency, $payDate, $tenantId);
                 if ($aids) {
                     $lines[] = $this->line('aids_levy', 'AIDS Levy', round($paye * (float) $aids->employee_rate, 2));
                 } else {

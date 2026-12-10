@@ -176,4 +176,24 @@ class CompanyCurrenciesTest extends TestCase
 
         $this->assertSame(['CBZ ZWG'], $this->moneyAccounts('ZWG')->pluck('name')->all());
     }
+
+    /** A deleted account still owns its code, so new currency accounts must skip it. */
+    public function test_currency_accounts_skip_codes_held_by_deleted_accounts(): void
+    {
+        $company = Company::create(['name' => 'Code Co', 'code' => 'CC', 'type' => 'holding', 'currency' => 'USD']);
+        $chart = app(\App\Services\ChartOfAccountsService::class);
+        $chart->seedDefaultChart($company);
+        foreach (['1001', '1002'] as $code) {
+            \App\Models\Account::create(['company_id' => $company->id, 'code' => $code, 'name' => 'Old '.$code,
+                'type' => 'asset', 'subtype' => 'bank', 'is_active' => true])->delete();
+        }
+
+        $company->enableCurrencies('ZAR');
+        $added = $chart->ensureCurrencyAccounts($company->fresh());
+
+        $this->assertNotEmpty($added);
+        $codes = \App\Models\Account::where('company_id', $company->id)->where('currency', 'ZAR')->pluck('code')->all();
+        $this->assertNotContains('1001', $codes);
+        $this->assertNotContains('1002', $codes);
+    }
 }

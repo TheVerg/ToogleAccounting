@@ -65,10 +65,19 @@ class PayeP2Workspace implements ReturnWorkspace
         $portions = $items->flatMap(function ($item) use ($company) {
             $own = strtoupper($item->currency ?: $company->currency);
 
-            return collect($item->portions())->map(fn ($p) => $p + [
+            $portions = collect($item->portions());
+            $nssaEmployee = $this->sumLine(collect([$item]), 'nssa_employee');
+            $nssaEmployer = $this->sumLine(collect([$item]), 'nssa_employer');
+            // Paid wholly in the split currency: there is no own-currency
+            // portion, but NSSA is still owed in it.
+            if (! $portions->contains('currency', $own) && ($nssaEmployee > 0 || $nssaEmployer > 0)) {
+                $portions->push(['currency' => $own, 'gross' => 0.0, 'net' => 0.0, 'paye' => 0.0, 'aids_levy' => 0.0]);
+            }
+
+            return $portions->map(fn ($p) => $p + [
                 'employee_id' => $item->employee_id,
-                'nssa_employee' => $p['currency'] === $own ? $this->sumLine(collect([$item]), 'nssa_employee') : 0.0,
-                'nssa_employer' => $p['currency'] === $own ? $this->sumLine(collect([$item]), 'nssa_employer') : 0.0,
+                'nssa_employee' => $p['currency'] === $own ? $nssaEmployee : 0.0,
+                'nssa_employer' => $p['currency'] === $own ? $nssaEmployer : 0.0,
             ]);
         });
 
@@ -89,7 +98,12 @@ class PayeP2Workspace implements ReturnWorkspace
                 ];
             })->sortKeys()->values()->all();
 
-        $totalTax = round(collect($rows)->sum('total_tax'), 2);
+        // One total per currency: ZWG and USD remittances are separate
+        // payments and are never added together.
+        $totals = collect($rows)->map(fn ($row) => [
+            'label' => count($rows) > 1 ? "Total remittable ({$row['currency']})" : 'Total remittable',
+            'value' => $row['total_tax'], 'format' => 'money', 'currency' => $row['currency'],
+        ])->values()->all() ?: [['label' => 'Total remittable', 'value' => 0.0, 'format' => 'money', 'currency' => $company->currency]];
 
         return [
             'type' => $this->key(),
@@ -110,7 +124,7 @@ class PayeP2Workspace implements ReturnWorkspace
             'summary' => [
                 ['label' => 'Payroll runs', 'value' => $runs->count(), 'format' => 'number'],
                 ['label' => 'Payslips', 'value' => $items->count(), 'format' => 'number'],
-                ['label' => 'Total remittable', 'value' => $totalTax, 'format' => 'money', 'currency' => $company->currency],
+                ...$totals,
                 ['label' => 'Exceptions', 'value' => count($exceptions), 'format' => 'number',
                     'tone' => $exceptions ? 'bad' : 'good'],
             ],
